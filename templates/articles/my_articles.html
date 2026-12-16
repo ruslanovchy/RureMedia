@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Мои статьи{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Мои статьи</h1>
+        <p class="page-subtitle">Всего рукописей в вашем портфеле: {{ articles|length }}</p>
+    </div>
+    {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+        <a class="button" href="{% url 'articles:create' %}">+ Новая статья</a>
+    {% endif %}
+</div>
+
+{% if articles %}
+    <div class="rm-table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th style="width:65px">ID</th>
+                    <th>Название публикации</th>
+                    <th style="width:190px">Статус</th>
+                    <th style="width:170px">Действия</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for article in articles %}
+                    <tr>
+                        <td class="muted">#{{ article.pk }}</td>
+                        <td>
+                            <a href="{% url 'articles:detail' article.pk %}" style="font-weight:600; color:var(--text)">
+                                {{ article.title }}
+                            </a>
+                        </td>
+                        <td><span class="status">{{ article.get_status_display }}</span></td>
+                        <td>
+                            <div style="display:flex; gap:6px">
+                                <a class="button-secondary button-small" href="{% url 'articles:detail' article.pk %}">Открыть</a>
+                                {% if article.status == 'draft' %}
+                                    <a class="button-secondary button-small" href="{% url 'articles:edit' article.pk %}">Правка</a>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="panel">
+        <p style="margin:0 0 10px">У вас пока нет загруженных статей.</p>
+        {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+            <a class="button button-small" href="{% url 'articles:create' %}">Создать первую статью</a>
+        {% endif %}
+    </div>
+{% endif %}
+{% endblock %}

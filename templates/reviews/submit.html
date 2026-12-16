@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}Рецензия: {{ article.title }}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Экспертное рецензирование</h1>
+        <p class="page-subtitle">{{ article.category.name }} · {{ article.get_status_display }}</p>
+    </div>
+    <a class="button-secondary button-small" href="{% url 'reviews:assigned' %}">← К назначенным статьям</a>
+</div>
+
+<div class="rm-detail-layout">
+    <section class="panel" style="margin:0">
+        <div class="rm-article-row-head">
+            <span class="rm-tag">{{ article.category.name }}</span>
+            <span class="status">{{ article.get_status_display }}</span>
+        </div>
+        <h2 style="font-family:Georgia, 'Times New Roman', serif; font-size:18px; margin:6px 0 10px">{{ article.title }}</h2>
+        <h3>Аннотация рукописи</h3>
+        <p style="color:var(--text-secondary)">{{ article.abstract|linebreaksbr }}</p>
+
+        {% if article.pdf_file %}
+            <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; gap:8px; flex-wrap:wrap">
+                <a class="button-secondary button-small" href="{{ article.pdf_file.url }}">Скачать PDF рукописи</a>
+                <button type="button" class="button-secondary button-small"
+                        onclick="var f=document.getElementById('rm-review-pdf'); f.style.display = f.style.display === 'none' ? 'block' : 'none';">
+                    Открыть PDF здесь
+                </button>
+            </div>
+            <iframe id="rm-review-pdf" class="rm-pdf-frame" src="{{ article.pdf_file.url }}" style="display:none" title="PDF рукописи"></iframe>
+        {% endif %}
+    </section>
+
+    <aside class="form-panel" style="position:sticky; top:64px">
+        <h2>{% if existing_review %}Изменение рецензии{% else %}Новая рецензия{% endif %}</h2>
+        <form method="post">
+            {% csrf_token %}
+            {{ form.as_p }}
+            <button type="submit" style="width:100%; margin-top:6px">Сохранить рецензию</button>
+        </form>
+    </aside>
+</div>
+{% endblock %}

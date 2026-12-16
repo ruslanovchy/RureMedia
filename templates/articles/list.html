@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+
+{% block title %}Каталог научных публикаций{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Научные публикации</h1>
+        <p class="page-subtitle">Найдено публикаций в каталоге: <span id="rm-articles-count">{{ articles|length }}</span></p>
+    </div>
+    <div class="rm-header-actions">
+        {% if user.is_authenticated %}
+            {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+                <a class="button" href="{% url 'articles:create' %}">+ Подать статью</a>
+            {% endif %}
+        {% endif %}
+    </div>
+</div>
+
+<nav id="rm-cat-bar" class="rm-cat-bar" aria-label="Быстрый фильтр по рубрикам" data-active-category="{{ category }}">
+    <a class="rm-cat-pill {% if not category %}is-active{% endif %}"
+       data-category=""
+       href="{% url 'articles:list' %}{% if query %}?q={{ query|urlencode }}{% endif %}">
+        Все рубрики
+    </a>
+    {% for item in categories %}
+        <a class="rm-cat-pill {% if category == item.pk|stringformat:'s' %}is-active{% endif %}"
+           data-category="{{ item.pk }}"
+           href="?category={{ item.pk }}{% if query %}&q={{ query|urlencode }}{% endif %}">
+            {{ item.name }}
+        </a>
+    {% endfor %}
+</nav>
+
+<div class="rm-catalog-layout">
+    <div id="rm-article-feed" class="rm-article-feed">
+        {% for article in articles %}
+            <article class="rm-article-row">
+                <div class="rm-article-row-head">
+                    <span class="rm-tag">{{ article.category.name }}</span>
+                    <span class="status">Опубликовано</span>
+                </div>
+                <h2><a href="{% url 'articles:detail' article.pk %}">{{ article.title }}</a></h2>
+                <p class="rm-article-excerpt">{{ article.abstract|truncatewords:30 }}</p>
+
+                {% if article.keywords.all %}
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px">
+                        {% for kw in article.keywords.all %}
+                            <a class="rm-tag" href="?q={{ kw.name|urlencode }}" style="text-decoration:none">#{{ kw.name }}</a>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+
+                <div class="rm-article-foot">
+                    <span class="muted">ID #{{ article.pk }}</span>
+                    <a href="{% url 'articles:detail' article.pk %}">Читать статью →</a>
+                </div>
+            </article>
+        {% empty %}
+            <div class="panel">
+                <p style="margin:0">Опубликованных статей по заданным критериям не найдено.</p>
+            </div>
+        {% endfor %}
+    </div>
+
+    <aside class="rm-filter-panel">
+        <h3>Поиск и фильтрация</h3>
+        <form id="rm-filter-form" method="get">
+            <div class="rm-field">
+                <label for="q">Ключевые слова</label>
+                <input id="q" type="search" name="q" value="{{ query }}" placeholder="Название, аннотация или тег">
+            </div>
+            <div class="rm-field">
+                <label for="category">Рубрика</label>
+                <select id="category" name="category">
+                    <option value="">Все категории</option>
+                    {% for item in categories %}
+                        <option value="{{ item.pk }}" {% if category == item.pk|stringformat:"s" %}selected{% endif %}>
+                            {{ item.name }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="rm-filter-actions">
+                <button type="submit">Применить</button>
+                <a id="rm-reset-btn" class="button-secondary" href="{% url 'articles:list' %}" {% if not query and not category %}style="display:none"{% endif %}>Сбросить</a>
+            </div>
+        </form>
+    </aside>
+</div>
+
+<script>
+(function () {
+    const catBar = document.getElementById('rm-cat-bar');
+    const catSelect = document.getElementById('category');
+    const searchInput = document.getElementById('q');
+    const filterForm = document.getElementById('rm-filter-form');
+    const resetBtn = document.getElementById('rm-reset-btn');
+    const feed = document.getElementById('rm-article-feed');
+    const countEl = document.getElementById('rm-articles-count');
+
+    if (!catBar || !catSelect || !feed) return;
+
+    let activeCategory = catBar.dataset.activeCategory || '';
+
+    function escapeHtml(str) {
+        const div = document.createElement('div');
+        div.textContent = str ?? '';
+        return div.innerHTML;
+    }
+
+    function truncateWords(text, limit) {
+        const words = (text || '').trim().split(/\s+/);
+        return words.length > limit ? words.slice(0, limit).join(' ') + '…' : (text || '');
+    }
+
+    function buildQueryString(catId, q) {
+        const params = new URLSearchParams();
+        if (catId) params.set('category', catId);
+        if (q) params.set('q', q);
+        const qs = params.toString();
+        return qs ? `?${qs}` : '';
+    }
+
+    function renderCategories(categories) {
+        const q = searchInput ? searchInput.value.trim() : '';
+
+        catBar.innerHTML = '';
+        const allLink = document.createElement('a');
+        allLink.className = 'rm-cat-pill' + (!activeCategory ? ' is-active' : '');
+        allLink.dataset.category = '';
+        allLink.href = '/' + buildQueryString('', q);
+        allLink.textContent = 'Все рубрики';
+        catBar.appendChild(allLink);
+
+        catSelect.innerHTML = '<option value="">Все категории</option>';
+
+        categories.forEach((cat) => {
+            const idStr = String(cat.id);
+            const pill = document.createElement('a');
+            pill.className = 'rm-cat-pill' + (activeCategory === idStr ? ' is-active' : '');
+            pill.dataset.category = idStr;
+            pill.href = buildQueryString(idStr, q) || '?category=' + encodeURIComponent(idStr);
+            pill.textContent = cat.name;
+            catBar.appendChild(pill);
+
+            const option = document.createElement('option');
+            option.value = idStr;
+            option.textContent = cat.name;
+            if (activeCategory === idStr) option.selected = true;
+            catSelect.appendChild(option);
+        });
+    }
+
+    function renderArticles(articles) {
+        if (countEl) countEl.textContent = String(articles.length);
+
+        if (!articles.length) {
+            feed.innerHTML = '<div class="panel"><p style="margin:0">Опубликованных статей по заданным критериям не найдено.</p></div>';
+            return;
+        }
+
+        feed.innerHTML = articles.map((article) => {
+            const keywordsHtml = Array.isArray(article.keywords) && article.keywords.length
+                ? `<div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px">` +
+                  article.keywords.map((kw) =>
+                      `<a class="rm-tag" href="?q=${encodeURIComponent(kw)}" style="text-decoration:none">#${escapeHtml(kw)}</a>`
+                  ).join('') +
+                  `</div>`
+                : '';
+
+            return `
+                <article class="rm-article-row">
+                    <div class="rm-article-row-head">
+                        <span class="rm-tag">${escapeHtml(article.category_name || '')}</span>
+                        <span class="status">Опубликовано</span>
+                    </div>
+                    <h2><a href="/articles/${article.id}/">${escapeHtml(article.title)}</a></h2>
+                    <p class="rm-article-excerpt">${escapeHtml(truncateWords(article.abstract, 30))}</p>
+                    ${keywordsHtml}
+                    <div class="rm-article-foot">
+                        <span class="muted">ID #${article.id}</span>
+                        <a href="/articles/${article.id}/">Читать статью →</a>
+                    </div>
+                </article>
+            `;
+        }).join('');
+    }
+
+    async function loadCategoriesFromBackend() {
+        try {
+            const res = await fetch('/api/categories/', { headers: { Accept: 'application/json' } });
+            if (!res.ok) return;
+            const data = await res.json();
+            const list = Array.isArray(data) ? data : (data.results || []);
+            renderCategories(list);
+        } catch (_) {
+            // При ошибке сети остаётся серверный рендер категорий
+        }
+    }
+
+    async function applyFilters(catId, q, fallbackUrl) {
+        try {
+            const qs = buildQueryString(catId, q);
+            const res = await fetch('/api/articles/' + qs, { headers: { Accept: 'application/json' } });
+            if (!res.ok) throw new Error('API error');
+            const data = await res.json();
+            const articles = Array.isArray(data) ? data : (data.results || []);
+
+            activeCategory = catId;
+            catSelect.value = catId;
+            catBar.querySelectorAll('.rm-cat-pill').forEach((el) => {
+                el.classList.toggle('is-active', (el.dataset.category || '') === catId);
+            });
+            if (resetBtn) {
+                resetBtn.style.display = (catId || q) ? '' : 'none';
+            }
+            window.history.replaceState({}, '', '/' + qs);
+            renderArticles(articles);
+        } catch (_) {
+            if (fallbackUrl) window.location.href = fallbackUrl;
+        }
+    }
+
+    catBar.addEventListener('click', (e) => {
+        const pill = e.target.closest('.rm-cat-pill');
+        if (!pill) return;
+        e.preventDefault();
+        const catId = pill.dataset.category || '';
+        const q = searchInput ? searchInput.value.trim() : '';
+        applyFilters(catId, q, pill.href);
+    });
+
+    if (filterForm) {
+        filterForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const catId = catSelect.value || '';
+            const q = searchInput ? searchInput.value.trim() : '';
+            applyFilters(catId, q, '/' + buildQueryString(catId, q));
+        });
+    }
+
+    loadCategoriesFromBackend();
+})();
+</script>
+{% endblock %}

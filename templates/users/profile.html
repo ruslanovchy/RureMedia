@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Профиль{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Профиль пользователя</h1>
+        <p class="page-subtitle">Учётная запись и права доступа в RureMedia</p>
+    </div>
+    <a class="button button-small" href="{% url 'users:edit_profile' %}">Редактировать профиль</a>
+</div>
+
+<div class="rm-profile-grid">
+    <section class="panel" style="margin:0">
+        <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--border)">
+            <div class="rm-avatar" aria-hidden="true">{{ user.username|slice:":1"|upper }}</div>
+            <div>
+                <h2 style="margin:0 0 3px">{{ user.get_full_name|default:user.username }}</h2>
+                <span class="status">{{ user.profile.get_role_display }}</span>
+            </div>
+        </div>
+
+        <div class="rm-kv-list">
+            <div class="rm-kv-item">
+                <span>Имя пользователя</span>
+                <strong>{{ user.username }}</strong>
+            </div>
+            <div class="rm-kv-item">
+                <span>Электронная почта</span>
+                <strong>{{ user.email|default:"Не указана" }}</strong>
+            </div>
+            <div class="rm-kv-item">
+                <span>Роль в системе</span>
+                <strong>{{ user.profile.get_role_display }}</strong>
+            </div>
+        </div>
+    </section>
+
+    <section class="panel" style="margin:0">
+        <h3>Рабочие инструменты</h3>
+        <p class="meta" style="margin-bottom:10px">Доступные разделы в соответствии с вашей ролью:</p>
+        <div class="rm-role-links">
+            <a class="button-secondary" href="{% url 'articles:mine' %}">Мои статьи</a>
+            {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+                <a class="button-secondary" href="{% url 'articles:create' %}">Подать новую статью</a>
+            {% endif %}
+            {% if user.profile.role == 'editor' or user.is_superuser %}
+                <a class="button" href="{% url 'articles:editor_dashboard' %}">Панель редактора</a>
+                <a class="button-secondary" href="/admin/articles/article/">Управление статьями (Admin)</a>
+                <a class="button-secondary" href="/admin/reviews/reviewassignment/">Назначения рецензентов (Admin)</a>
+            {% elif user.profile.role == 'reviewer' %}
+                <a class="button" href="{% url 'reviews:assigned' %}">Назначенные статьи на рецензию</a>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}

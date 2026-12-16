@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}{% if is_edit %}Редактирование статьи{% else %}Новая статья{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>{% if is_edit %}Редактирование статьи{% else %}Новая научная статья{% endif %}</h1>
+        <p class="page-subtitle">Заполните метаданные публикации и прикрепите файл рукописи</p>
+    </div>
+    <a class="button-secondary button-small" href="{% url 'articles:mine' %}">← Мои статьи</a>
+</div>
+
+<div class="rm-form-split">
+    <div class="form-panel">
+        <form method="post" enctype="multipart/form-data">
+            {% csrf_token %}
+            {{ form.as_p }}
+
+            {% if available_keywords %}
+                <div style="margin: 8px 0 12px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-muted);">
+                    <span class="meta" style="display:block; margin-bottom:6px">Популярные теги (нажмите, чтобы добавить):</span>
+                    <div style="display:flex; flex-wrap:wrap; gap:5px">
+                        {% for kw in available_keywords %}
+                            <button type="button" class="rm-preset-btn"
+                                    onclick="(function(tag){var inp=document.getElementById('id_keywords');if(!inp)return;var parts=inp.value.split(',').map(function(s){return s.trim();}).filter(Boolean);if(!parts.some(function(p){return p.toLowerCase()===tag.toLowerCase();})){parts.push(tag);inp.value=parts.join(', ');}})('{{ kw.name|escapejs }}')">
+                                + {{ kw.name }}
+                            </button>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+
+            <div style="display:flex; gap:8px; margin-top:14px">
+                <button type="submit">Сохранить</button>
+                <a class="button-secondary" href="{% url 'articles:mine' %}">Отмена</a>
+            </div>
+        </form>
+    </div>
+
+    <aside class="panel" style="margin:0">
+        <h3>Требования RureMedia</h3>
+        <ul style="margin:0; padding-left:16px; color:var(--text-secondary); font-size:12px; display:grid; gap:6px">
+            <li>Указывайте точное академическое название без сокращений.</li>
+            <li>Аннотация должна отражать цель, методы и основные выводы работы.</li>
+            <li>Выберите профильную рубрику и укажите свои ключевые слова через запятую.</li>
+            <li>Рекомендуемый формат полного текста — PDF.</li>
+        </ul>
+    </aside>
+</div>
+{% endblock %}

@@ -1,0 +1,5940 @@
+================================================================================
+File name:     manage.py
+Relative path: manage.py
+Type:          .py
+Size:          684 bytes
+Last modified: 2026-12-08 10:03:18
+================================================================================
+#!/usr/bin/env python
+"""Django's command-line utility for administrative tasks."""
+import os
+import sys
+
+
+def main():
+    """Run administrative tasks."""
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+    try:
+        from django.core.management import execute_from_command_line
+    except ImportError as exc:
+        raise ImportError(
+            "Couldn't import Django. Are you sure it's installed and "
+            "available on your PYTHONPATH environment variable? Did you "
+            "forget to activate a virtual environment?"
+        ) from exc
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == '__main__':
+    main()
+
+
+================================================================================
+File name:     apps.py
+Relative path: api\apps.py
+Type:          .py
+Size:          86 bytes
+Last modified: 2026-12-08 10:03:20
+================================================================================
+from django.apps import AppConfig
+
+
+class ApiConfig(AppConfig):
+    name = 'api'
+
+
+================================================================================
+File name:     serializers.py
+Relative path: api\serializers.py
+Type:          .py
+Size:          5464 bytes
+Last modified: 2026-12-16 21:35:44
+================================================================================
+from rest_framework import serializers
+from articles.models import Article, Category, Keyword
+from articles.models import Article, Keyword
+from reviews.models import Review, ReviewAssignment
+
+
+class KeywordListField(serializers.Field):
+    def to_representation(self, value):
+        return list(value.values_list('name', flat=True))
+
+    def to_internal_value(self, data):
+        if data in (None, ''):
+            return []
+        if isinstance(data, str):
+            raw_items = data.split(',')
+        elif isinstance(data, (list, tuple)):
+            raw_items = []
+            for item in data:
+                if isinstance(item, str) and ',' in item:
+                    raw_items.extend(item.split(','))
+                else:
+                    raw_items.append(item)
+        else:
+            raise serializers.ValidationError(
+                'Ключевые слова должны быть переданы списком или строкой через запятую.'
+            )
+
+        cleaned = []
+        seen = set()
+        for item in raw_items:
+            if isinstance(item, int):
+                kw = Keyword.objects.filter(pk=item).first()
+                if kw is None:
+                    raise serializers.ValidationError(
+                        f'Ключевое слово с id={item} не найдено.'
+                    )
+                name = kw.name
+            else:
+                name = ' '.join(str(item).split())
+
+            if not name:
+                continue
+            if len(name) > 100:
+                raise serializers.ValidationError(
+                    'Длина ключевого слова не должна превышать 100 символов.'
+                )
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(name)
+
+        return cleaned
+
+
+class ArticleSerializer(serializers.ModelSerializer):
+    authors = serializers.SerializerMethodField()
+    keywords = KeywordListField(required=False, default=list)
+
+    class Meta:
+        model = Article
+        fields = (
+            'id',
+            'title',
+            'abstract',
+            'category',
+            'category_name',
+            'keywords',
+            'pdf_file',
+            'status',
+            'authors',
+            'created_at',
+            'updated_at',
+        )
+        read_only_fields = ('status', 'created_at', 'updated_at')
+
+    def get_authors(self, obj):
+        return list(
+            obj.article_authors.select_related('user').values_list(
+                'user__username',
+                flat=True,
+            )
+        )
+
+    def _apply_keywords(self, article, keyword_names):
+        keyword_objects = []
+        for name in keyword_names:
+            keyword = Keyword.objects.filter(name__iexact=name).first()
+            if keyword is None:
+                keyword = Keyword.objects.create(name=name)
+            keyword_objects.append(keyword)
+        article.keywords.set(keyword_objects)
+
+    def create(self, validated_data):
+        keyword_names = validated_data.pop('keywords', [])
+        article = super().create(validated_data)
+        self._apply_keywords(article, keyword_names)
+        return article
+
+    def update(self, instance, validated_data):
+        keyword_names = validated_data.pop('keywords', None)
+        article = super().update(instance, validated_data)
+        if keyword_names is not None:
+            self._apply_keywords(article, keyword_names)
+        return article
+
+    def validate_pdf_file(self, uploaded):
+        if not uploaded.name.lower().endswith('.pdf'):
+            raise serializers.ValidationError('Разрешена загрузка только PDF-файлов.')
+        if uploaded.size > 10 * 1024 * 1024:
+            raise serializers.ValidationError('Размер PDF-файла не должен превышать 10 МБ.')
+        uploaded.seek(0)
+        signature = uploaded.read(5)
+        uploaded.seek(0)
+        if signature != b'%PDF-':
+            raise serializers.ValidationError('Файл не является корректным PDF-документом.')
+        return uploaded
+
+
+class ReviewSerializer(serializers.ModelSerializer):
+    reviewer = serializers.CharField(
+        source='reviewer.username',
+        read_only=True,
+    )
+
+    class Meta:
+        model = Review
+        fields = (
+            'id',
+            'article',
+            'reviewer',
+            'text',
+            'score',
+            'decision',
+            'created_at',
+            'updated_at',
+        )
+        read_only_fields = ('article', 'reviewer', 'created_at', 'updated_at')
+
+
+class ReviewAssignmentSerializer(serializers.ModelSerializer):
+    reviewer_name = serializers.CharField(
+        source='reviewer.username',
+        read_only=True,
+    )
+
+    class Meta:
+        model = ReviewAssignment
+        fields = (
+            'id',
+            'article',
+            'reviewer',
+            'reviewer_name',
+            'assigned_by',
+            'assigned_at',
+        )
+        read_only_fields = ('assigned_by', 'assigned_at')
+
+class CategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ('id', 'name')
+
+================================================================================
+File name:     tests.py
+Relative path: api\tests.py
+Type:          .py
+Size:          9265 bytes
+Last modified: 2026-12-16 21:02:37
+================================================================================
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from articles.models import (
+    Article,
+    ArticleAuthor,
+    ArticleStatusHistory,
+    Category,
+)
+from reviews.models import Review, ReviewAssignment
+from users.models import UserProfile
+
+
+class ArticleApiTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.author = User.objects.create_user(
+            username='api_author',
+            password='StrongPass123!',
+        )
+        self.author.profile.role = UserProfile.Role.AUTHOR
+        self.author.profile.save()
+        self.editor = User.objects.create_user(
+            username='api_editor',
+            password='StrongPass123!',
+        )
+        self.editor.profile.role = UserProfile.Role.EDITOR
+        self.editor.profile.save()
+        self.reviewer = User.objects.create_user(
+            username='api_reviewer',
+            password='StrongPass123!',
+        )
+        self.reviewer.profile.role = UserProfile.Role.REVIEWER
+        self.reviewer.profile.save()
+        self.category = Category.objects.create(name='API тестирование')
+        self.article = Article.objects.create(
+            title='API статья',
+            abstract='Тестовая аннотация',
+            category=self.category,
+            pdf_file='articles/api-test.pdf',
+        )
+        ArticleAuthor.objects.create(
+            article=self.article,
+            user=self.author,
+            is_main=True,
+        )
+
+    def test_guest_cannot_create_article(self):
+        response = self.client.post(
+            '/api/articles/',
+            {
+                'title': 'Запрещённая статья',
+                'abstract': 'Аннотация',
+                'category': self.category.pk,
+                'keywords': [],
+            },
+            format='multipart',
+        )
+
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_reviewer_cannot_create_article(self):
+        self.client.force_authenticate(self.reviewer)
+        response = self.client.post(
+            '/api/articles/',
+            {
+                'title': 'Запрещённая статья',
+                'abstract': 'Аннотация',
+                'category': self.category.pk,
+                'keywords': [],
+            },
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_author_can_create_article_with_custom_keywords_via_api(self):
+        self.client.force_authenticate(self.author)
+        pdf = SimpleUploadedFile(
+            'api_custom.pdf',
+            b'%PDF-1.4\n%%EOF',
+            content_type='application/pdf',
+        )
+        response = self.client.post(
+            '/api/articles/',
+            {
+                'title': 'API статья со своими тегами',
+                'abstract': 'Аннотация',
+                'category': self.category.pk,
+                'keywords': ['Нейросети', 'Собственный тег'],
+                'pdf_file': pdf,
+            },
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            set(response.data['keywords']),
+            {'Нейросети', 'Собственный тег'},
+        )
+
+    def test_editor_can_assign_reviewer(self):
+        self.client.force_authenticate(self.editor)
+        response = self.client.post(
+            '/api/assignments/',
+            {
+                'article': self.article.pk,
+                'reviewer': self.reviewer.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(
+            ReviewAssignment.objects.filter(
+                article=self.article,
+                reviewer=self.reviewer,
+            ).exists()
+        )
+
+    def test_assigned_reviewer_can_create_review(self):
+        ReviewAssignment.objects.create(
+            article=self.article,
+            reviewer=self.reviewer,
+            assigned_by=self.editor,
+        )
+        self.client.force_authenticate(self.reviewer)
+        response = self.client.post(
+            f'/api/articles/{self.article.pk}/reviews/',
+            {
+                'text': 'Проведена проверка',
+                'score': 8,
+                'decision': 'accept',
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+    def test_unassigned_reviewer_cannot_create_review(self):
+        self.client.force_authenticate(self.reviewer)
+        response = self.client.post(
+            f'/api/articles/{self.article.pk}/reviews/',
+            {
+                'text': 'Попытка без назначения',
+                'score': 7,
+                'decision': 'accept',
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Review.objects.filter(article=self.article).exists())
+
+    def test_editor_can_reject_article_and_save_history(self):
+        self.client.force_authenticate(self.editor)
+        response = self.client.post(
+            f'/api/articles/{self.article.pk}/decision/',
+            {
+                'status': 'rejected',
+                'comment': 'Не соответствует требованиям',
+            },
+        )
+
+        self.article.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.article.status, Article.Status.REJECTED)
+        self.assertTrue(
+            ArticleStatusHistory.objects.filter(
+                article=self.article,
+                status=Article.Status.REJECTED,
+            ).exists()
+        )
+
+    def test_guest_sees_only_published_article(self):
+        response = self.client.get('/api/articles/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [])
+
+        self.article.status = Article.Status.PUBLISHED
+        self.article.save(update_fields=['status'])
+        response = self.client.get('/api/articles/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data[0]['id'], self.article.pk)
+
+    def test_review_score_must_be_from_one_to_ten(self):
+        ReviewAssignment.objects.create(
+            article=self.article,
+            reviewer=self.reviewer,
+            assigned_by=self.editor,
+        )
+        self.client.force_authenticate(self.reviewer)
+        response = self.client.post(
+            f'/api/articles/{self.article.pk}/reviews/',
+            {
+                'text': 'Некорректная оценка',
+                'score': 11,
+                'decision': 'accept',
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_reviewer_cannot_change_other_reviewer_review(self):
+        ReviewAssignment.objects.create(
+            article=self.article,
+            reviewer=self.reviewer,
+            assigned_by=self.editor,
+        )
+        review = Review.objects.create(
+            article=self.article,
+            reviewer=self.reviewer,
+            text='Рецензия',
+            score=7,
+            decision='accept',
+        )
+        other_reviewer = User.objects.create_user(
+            username='other_reviewer',
+            password='StrongPass123!',
+        )
+        other_reviewer.profile.role = UserProfile.Role.REVIEWER
+        other_reviewer.profile.save()
+        ReviewAssignment.objects.create(
+            article=self.article,
+            reviewer=other_reviewer,
+            assigned_by=self.editor,
+        )
+
+        self.client.force_authenticate(other_reviewer)
+        response = self.client.patch(
+            f'/api/articles/{self.article.pk}/reviews/{review.pk}/',
+            {'text': 'Чужое изменение'},
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_editor_can_update_another_authors_article(self):
+        self.client.force_authenticate(self.editor)
+        response = self.client.patch(
+            f'/api/articles/{self.article.pk}/',
+            {
+                'title': 'Изменено редактором через API',
+            },
+        )
+
+        self.article.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.article.title, 'Изменено редактором через API')
+
+    def test_superuser_can_delete_article(self):
+        superuser = User.objects.create_superuser(
+            username='test_superadmin',
+            email='test_superadmin@example.com',
+            password='StrongPass123!',
+        )
+        self.client.force_authenticate(superuser)
+        response = self.client.delete(f'/api/articles/{self.article.pk}/')
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Article.objects.filter(pk=self.article.pk).exists())
+
+================================================================================
+File name:     urls.py
+Relative path: api\urls.py
+Type:          .py
+Size:          974 bytes
+Last modified: 2026-12-16 21:40:24
+================================================================================
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+from .views import (
+    ArticleViewSet,
+    CategoryViewSet,
+    ReviewAssignmentViewSet,
+    ReviewViewSet,
+)
+
+router = DefaultRouter()
+router.register('articles', ArticleViewSet, basename='article')
+router.register('categories', CategoryViewSet, basename='category')
+router.register('assignments', ReviewAssignmentViewSet, basename='assignment')
+
+urlpatterns = [
+    path('', include(router.urls)),
+    path(
+        'articles/<int:article_pk>/reviews/',
+        ReviewViewSet.as_view({'get': 'list', 'post': 'create'}),
+        name='article-review-list',
+    ),
+    path(
+        'articles/<int:article_pk>/reviews/<int:pk>/',
+        ReviewViewSet.as_view({
+            'get': 'retrieve',
+            'put': 'update',
+            'patch': 'partial_update',
+            'delete': 'destroy',
+        }),
+        name='article-review-detail',
+    ),
+]
+
+================================================================================
+File name:     views.py
+Relative path: api\views.py
+Type:          .py
+Size:          12539 bytes
+Last modified: 2026-12-16 21:39:58
+================================================================================
+from django.db import transaction
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from rest_framework import status, viewsets, permissions
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from articles.models import Article, ArticleAuthor, ArticleStatusHistory, Category
+from reviews.models import Review, ReviewAssignment
+from users.models import UserProfile
+
+from .serializers import (
+    ArticleSerializer,
+    ReviewAssignmentSerializer,
+    ReviewSerializer,
+    CategorySerializer
+)
+
+
+def has_role(user, *roles):
+    if user.is_authenticated and user.is_superuser:
+        return True
+    profile = getattr(user, 'profile', None)
+    return bool(profile and profile.role in roles)
+
+
+def is_article_author(user, article):
+    return ArticleAuthor.objects.filter(article=article, user=user).exists()
+
+
+class ArticleViewSet(viewsets.ModelViewSet):
+    serializer_class = ArticleSerializer
+
+    def get_queryset(self):
+        queryset = Article.objects.select_related('category').prefetch_related(
+            'keywords',
+            'article_authors',
+        )
+        if not self.request.user.is_authenticated:
+            return queryset.filter(status=Article.Status.PUBLISHED)
+        if has_role(self.request.user, UserProfile.Role.EDITOR):
+            return queryset
+        if has_role(self.request.user, UserProfile.Role.REVIEWER):
+            assigned_ids = ReviewAssignment.objects.filter(
+                reviewer=self.request.user
+            ).values('article_id')
+            return queryset.filter(
+                status=Article.Status.PUBLISHED
+            ) | queryset.filter(article_authors__user=self.request.user) | queryset.filter(
+                id__in=assigned_ids
+            )
+        category = self.request.query_params.get('category', '').strip()
+        query = self.request.query_params.get('q', '').strip()
+        if category:
+            queryset = queryset.filter(category_id=category)
+        if query:
+            queryset = queryset.filter(
+                Q(title__icontains=query)
+                | Q(abstract__icontains=query)
+                | Q(keywords__name__icontains=query)
+            ).distinct()
+        return queryset.filter(
+            status=Article.Status.PUBLISHED
+        ) | queryset.filter(article_authors__user=self.request.user)
+
+    def perform_create(self, serializer):
+        if not has_role(
+            self.request.user,
+            UserProfile.Role.AUTHOR,
+            UserProfile.Role.EDITOR,
+        ):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Только автор или редактор может создавать статьи.')
+
+        with transaction.atomic():
+            article = serializer.save()
+            ArticleAuthor.objects.create(
+                article=article,
+                user=self.request.user,
+                is_main=True,
+            )
+            ArticleStatusHistory.objects.create(
+                article=article,
+                status=article.status,
+                changed_by=self.request.user,
+                comment='Статья создана через API',
+            )
+
+    def create(self, request, *args, **kwargs):
+        if not has_role(
+            request.user,
+            UserProfile.Role.AUTHOR,
+            UserProfile.Role.EDITOR,
+        ):
+            return Response(
+                {'detail': 'Только автор или редактор может создавать статьи.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        article = self.get_object()
+        if not has_role(request.user, UserProfile.Role.EDITOR) and not is_article_author(request.user, article):
+            return Response(
+                {'detail': 'Редактировать чужую статью нельзя.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not has_role(request.user, UserProfile.Role.EDITOR) and article.status != Article.Status.DRAFT:
+            return Response(
+                {'detail': 'Редактировать можно только черновик.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        article = self.get_object()
+        if not has_role(request.user, UserProfile.Role.EDITOR) and not is_article_author(request.user, article):
+            return Response(
+                {'detail': 'Удалять чужую статью нельзя.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not has_role(request.user, UserProfile.Role.EDITOR) and article.status != Article.Status.DRAFT:
+            return Response(
+                {'detail': 'Удалять можно только черновик.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'])
+    def submit(self, request, pk=None):
+        article = self.get_object()
+        if not is_article_author(request.user, article):
+            return Response(
+                {'detail': 'Отправить можно только свою статью.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if article.status != Article.Status.DRAFT:
+            return Response(
+                {'detail': 'Отправить можно только черновик.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        article.status = Article.Status.SUBMITTED
+        article.save(update_fields=['status', 'updated_at'])
+        ArticleStatusHistory.objects.create(
+            article=article,
+            status=article.status,
+            changed_by=request.user,
+            comment='Статья отправлена через API',
+        )
+        return Response(ArticleSerializer(article).data)
+
+    @action(detail=True, methods=['post'])
+    def decision(self, request, pk=None):
+        if not has_role(request.user, UserProfile.Role.EDITOR):
+            return Response(
+                {'detail': 'Решение может принимать только редактор.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        article = self.get_object()
+        requested_status = request.data.get('status')
+        allowed = {
+            Article.Status.ACCEPTED,
+            Article.Status.REVISION_REQUIRED,
+            Article.Status.REJECTED,
+        }
+        if requested_status not in allowed:
+            return Response(
+                {'detail': 'Допустимые статусы: accepted, revision_required, rejected.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        article.status = requested_status
+        article.save(update_fields=['status', 'updated_at'])
+        ArticleStatusHistory.objects.create(
+            article=article,
+            status=requested_status,
+            changed_by=request.user,
+            comment=request.data.get('comment', ''),
+        )
+        if requested_status == Article.Status.ACCEPTED:
+            article.status = Article.Status.PUBLISHED
+            article.save(update_fields=['status', 'updated_at'])
+            ArticleStatusHistory.objects.create(
+                article=article,
+                status=article.status,
+                changed_by=request.user,
+                comment='Статья опубликована',
+            )
+
+        return Response(ArticleSerializer(article).data)
+
+
+class ReviewViewSet(viewsets.ModelViewSet):
+    serializer_class = ReviewSerializer
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_queryset(self):
+        article_id = self.kwargs.get('article_pk')
+        reviews = Review.objects.select_related(
+            'article',
+            'reviewer',
+        ).filter(article_id=article_id)
+        user = self.request.user
+        if not user.is_authenticated:
+            return reviews.none()
+        if has_role(user, UserProfile.Role.EDITOR):
+            return reviews
+        if has_role(user, UserProfile.Role.REVIEWER):
+            is_assigned = ReviewAssignment.objects.filter(
+                article_id=article_id,
+                reviewer=user,
+            ).exists()
+            return reviews if is_assigned else reviews.none()
+        if is_article_author(user, Article.objects.filter(pk=article_id).first()):
+            return reviews
+        return reviews.none()
+
+    def update(self, request, *args, **kwargs):
+        review = self.get_object()
+        if review.reviewer != request.user:
+            return Response(
+                {'detail': 'Изменять можно только свою рецензию.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        review = self.get_object()
+        if review.reviewer != request.user:
+            return Response(
+                {'detail': 'Удалять можно только свою рецензию.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        article = get_object_or_404(Article, pk=self.kwargs['article_pk'])
+        if not ReviewAssignment.objects.filter(
+            article=article,
+            reviewer=self.request.user,
+        ).exists():
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Рецензенту не назначена эта статья.')
+        serializer.save(article=article, reviewer=self.request.user)
+
+
+class ReviewAssignmentViewSet(viewsets.ModelViewSet):
+    serializer_class = ReviewAssignmentSerializer
+    def get_queryset(self):
+        assignments = ReviewAssignment.objects.select_related(
+            'article',
+            'reviewer',
+            'assigned_by',
+        )
+        user = self.request.user
+        if not user.is_authenticated:
+            return assignments.none()
+        if has_role(user, UserProfile.Role.EDITOR):
+            return assignments
+        if has_role(user, UserProfile.Role.REVIEWER):
+            return assignments.filter(reviewer=user)
+        return assignments.none()
+
+    def update(self, request, *args, **kwargs):
+        if not has_role(request.user, UserProfile.Role.EDITOR):
+            return Response(
+                {'detail': 'Изменять назначения может только редактор.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not has_role(request.user, UserProfile.Role.EDITOR):
+            return Response(
+                {'detail': 'Удалять назначения может только редактор.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        if not has_role(self.request.user, UserProfile.Role.EDITOR):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Назначать рецензентов может только редактор.')
+        reviewer = serializer.validated_data['reviewer']
+        if not has_role(reviewer, UserProfile.Role.REVIEWER):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Назначенный пользователь должен иметь роль рецензента.')
+        serializer.save(assigned_by=self.request.user)
+
+class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Category.objects.order_by('name')
+    serializer_class = CategorySerializer
+    permission_classes = [permissions.AllowAny]
+
+================================================================================
+File name:     __init__.py
+Relative path: api\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:20
+================================================================================
+
+
+================================================================================
+File name:     __init__.py
+Relative path: api\migrations\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:20
+================================================================================
+
+
+================================================================================
+File name:     admin.py
+Relative path: articles\admin.py
+Type:          .py
+Size:          937 bytes
+Last modified: 2026-12-16 21:01:19
+================================================================================
+from django.contrib import admin
+
+from .models import (
+    Article,
+    ArticleAuthor,
+    ArticleStatusHistory,
+    Category,
+    Keyword,
+)
+
+
+class ArticleAuthorInline(admin.TabularInline):
+    model = ArticleAuthor
+    extra = 1
+
+
+class ArticleStatusHistoryInline(admin.TabularInline):
+    model = ArticleStatusHistory
+    extra = 0
+    readonly_fields = ('changed_at',)
+
+
+@admin.register(Article)
+class ArticleAdmin(admin.ModelAdmin):
+    list_display = ('title', 'category', 'status', 'created_at')
+    list_filter = ('status', 'category')
+    search_fields = ('title', 'abstract', 'keywords__name')
+    filter_horizontal = ('keywords',)
+    inlines = (ArticleAuthorInline, ArticleStatusHistoryInline)
+
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    search_fields = ('name',)
+
+
+@admin.register(Keyword)
+class KeywordAdmin(admin.ModelAdmin):
+    search_fields = ('name',)
+
+================================================================================
+File name:     apps.py
+Relative path: articles\apps.py
+Type:          .py
+Size:          139 bytes
+Last modified: 2026-12-08 11:50:35
+================================================================================
+from django.apps import AppConfig
+
+
+class ArticlesConfig(AppConfig):
+    name = 'articles'
+    verbose_name = 'Публикации'
+
+
+================================================================================
+File name:     forms.py
+Relative path: articles\forms.py
+Type:          .py
+Size:          2908 bytes
+Last modified: 2026-12-16 21:00:48
+================================================================================
+from django import forms
+from django.core.exceptions import ValidationError
+
+from .models import Article, Keyword
+
+
+class ArticleForm(forms.ModelForm):
+    keywords = forms.CharField(
+        required=False,
+        label='Ключевые слова',
+        help_text='Введите свои или выберите существующие ключевые слова через запятую',
+        widget=forms.TextInput(
+            attrs={
+                'placeholder': 'Например: Python, нейросети, анализ данных',
+                'autocomplete': 'off',
+            }
+        ),
+    )
+
+    class Meta:
+        model = Article
+        fields = ('title', 'abstract', 'category', 'pdf_file')
+        labels = {
+            'title': 'Название',
+            'abstract': 'Аннотация',
+            'category': 'Категория',
+            'pdf_file': 'PDF-файл',
+        }
+        widgets = {
+            'abstract': forms.Textarea(attrs={'rows': 7}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance and self.instance.pk:
+            existing = self.instance.keywords.values_list('name', flat=True)
+            self.fields['keywords'].initial = ', '.join(existing)
+
+    def clean_keywords(self):
+        raw_value = self.cleaned_data.get('keywords', '')
+        cleaned_names = []
+        seen = set()
+
+        for chunk in raw_value.split(','):
+            name = ' '.join(chunk.split())
+            if not name:
+                continue
+            if len(name) > 100:
+                raise ValidationError(
+                    f'Ключевое слово «{name[:30]}...» длиннее 100 символов.'
+                )
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned_names.append(name)
+
+        return cleaned_names
+
+    def _save_keywords(self, article):
+        keyword_names = self.cleaned_data.get('keywords', [])
+        keyword_objects = []
+
+        for name in keyword_names:
+            keyword = Keyword.objects.filter(name__iexact=name).first()
+            if keyword is None:
+                keyword = Keyword.objects.create(name=name)
+            keyword_objects.append(keyword)
+
+        article.keywords.set(keyword_objects)
+
+    def save(self, commit=True):
+        article = super().save(commit=False)
+        if commit:
+            article.save()
+            self.save_m2m()
+            self._save_keywords(article)
+        else:
+            original_save_m2m = self.save_m2m
+
+            def save_m2m_with_keywords():
+                original_save_m2m()
+                self._save_keywords(article)
+
+            self.save_m2m = save_m2m_with_keywords
+
+        return article
+
+================================================================================
+File name:     models.py
+Relative path: articles\models.py
+Type:          .py
+Size:          4148 bytes
+Last modified: 2026-12-08 10:08:36
+================================================================================
+from django.db import models
+from django.contrib.auth.models import User
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=150, unique=True, verbose_name='Название')
+
+    class Meta:
+        verbose_name = 'Категория'
+        verbose_name_plural = 'Категории'
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class Keyword(models.Model):
+    name = models.CharField(max_length=100, unique=True, verbose_name='Ключевое слово')
+
+    class Meta:
+        verbose_name = 'Ключевое слово'
+        verbose_name_plural = 'Ключевые слова'
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class Article(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = 'draft', 'Черновик'
+        SUBMITTED = 'submitted', 'Отправлена'
+        ASSIGNED = 'assigned', 'Рецензент назначен'
+        UNDER_REVIEW = 'under_review', 'На рецензировании'
+        REVISION_REQUIRED = 'revision_required', 'Требуется доработка'
+        ACCEPTED = 'accepted', 'Принята'
+        PUBLISHED = 'published', 'Опубликована'
+        REJECTED = 'rejected', 'Отклонена'
+
+    title = models.CharField(max_length=255, verbose_name='Название')
+    abstract = models.TextField(verbose_name='Аннотация')
+    category = models.ForeignKey(
+        Category,
+        on_delete=models.PROTECT,
+        related_name='articles',
+        verbose_name='Категория',
+    )
+    keywords = models.ManyToManyField(
+        Keyword,
+        blank=True,
+        related_name='articles',
+        verbose_name='Ключевые слова',
+    )
+    pdf_file = models.FileField(
+        upload_to='articles/%Y/%m/',
+        verbose_name='PDF-файл',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+        verbose_name='Статус',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создана')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлена')
+
+    class Meta:
+        verbose_name = 'Статья'
+        verbose_name_plural = 'Статьи'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.title
+
+
+class ArticleAuthor(models.Model):
+    article = models.ForeignKey(
+        Article,
+        on_delete=models.CASCADE,
+        related_name='article_authors',
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='authored_articles',
+    )
+    is_main = models.BooleanField(default=False, verbose_name='Главный автор')
+
+    class Meta:
+        verbose_name = 'Автор статьи'
+        verbose_name_plural = 'Авторы статей'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['article', 'user'],
+                name='unique_article_author',
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.user.get_full_name() or self.user.username}: {self.article.title}'
+
+
+class ArticleStatusHistory(models.Model):
+    article = models.ForeignKey(
+        Article,
+        on_delete=models.CASCADE,
+        related_name='status_history',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Article.Status.choices,
+        verbose_name='Статус',
+    )
+    changed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='article_status_changes',
+    )
+    comment = models.TextField(blank=True, verbose_name='Комментарий')
+    changed_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата изменения')
+
+    class Meta:
+        verbose_name = 'История статуса статьи'
+        verbose_name_plural = 'История статусов статей'
+        ordering = ['-changed_at']
+
+
+================================================================================
+File name:     tests.py
+Relative path: articles\tests.py
+Type:          .py
+Size:          11592 bytes
+Last modified: 2026-12-16 21:02:22
+================================================================================
+import tempfile
+
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from users.models import UserProfile
+from reviews.models import ReviewAssignment
+
+from .models import Article, ArticleAuthor, ArticleStatusHistory, Category, Keyword
+
+
+class ArticleCrudTests(TestCase):
+    def setUp(self):
+        self.author = User.objects.create_user(
+            username='article_author',
+            password='StrongPass123!',
+        )
+        self.author.profile.role = UserProfile.Role.AUTHOR
+        self.author.profile.save()
+        self.category = Category.objects.create(name='Компьютерные науки')
+
+    def pdf(self, name='article.pdf'):
+        return SimpleUploadedFile(
+            name,
+            b'%PDF-1.4\n%%EOF',
+            content_type='application/pdf',
+        )
+
+    def create_article(self):
+        article = Article.objects.create(
+            title='Тестовая статья',
+            abstract='Аннотация тестовой статьи',
+            category=self.category,
+            pdf_file='articles/test.pdf',
+        )
+        ArticleAuthor.objects.create(
+            article=article,
+            user=self.author,
+            is_main=True,
+        )
+        return article
+
+    def test_author_can_create_article_with_custom_keywords(self):
+        Keyword.objects.create(name='Python')
+        self.client.login(username='article_author', password='StrongPass123!')
+        response = self.client.post(
+            reverse('articles:create'),
+            {
+                'title': 'Новая статья',
+                'abstract': 'Новая аннотация',
+                'category': self.category.pk,
+                'keywords': 'python, Квантовые вычисления,  свой   тег , Python',
+                'pdf_file': self.pdf(),
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        article = Article.objects.get(title='Новая статья')
+        self.assertTrue(
+            ArticleAuthor.objects.filter(article=article, user=self.author).exists()
+        )
+        self.assertEqual(
+            ArticleStatusHistory.objects.filter(article=article).count(),
+            1,
+        )
+        kw_names = set(article.keywords.values_list('name', flat=True))
+        self.assertEqual(kw_names, {'Python', 'Квантовые вычисления', 'свой тег'})
+        self.assertEqual(Keyword.objects.filter(name__iexact='python').count(), 1)
+
+    def test_author_cannot_edit_article_of_another_user(self):
+        article = self.create_article()
+        other = User.objects.create_user(
+            username='other_author',
+            password='StrongPass123!',
+        )
+        other.profile.role = UserProfile.Role.AUTHOR
+        other.profile.save()
+        self.client.login(username='other_author', password='StrongPass123!')
+
+        response = self.client.get(reverse('articles:edit', args=[article.pk]))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_rejects_non_pdf_file(self):
+        self.client.login(username='article_author', password='StrongPass123!')
+        response = self.client.post(
+            reverse('articles:create'),
+            {
+                'title': 'Статья с неверным файлом',
+                'abstract': 'Аннотация',
+                'category': self.category.pk,
+                'keywords': '',
+                'pdf_file': SimpleUploadedFile(
+                    'malware.exe',
+                    b'MZ',
+                    content_type='application/octet-stream',
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(
+            Article.objects.filter(title='Статья с неверным файлом').exists()
+        )
+
+    def test_submit_changes_status_and_history(self):
+        article = self.create_article()
+        self.client.login(username='article_author', password='StrongPass123!')
+
+        response = self.client.post(
+            reverse('articles:submit', args=[article.pk])
+        )
+
+        article.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(article.status, Article.Status.SUBMITTED)
+        self.assertTrue(
+            ArticleStatusHistory.objects.filter(
+                article=article,
+                status=Article.Status.SUBMITTED,
+            ).exists()
+        )
+
+    def test_editor_can_edit_article_of_another_user(self):
+        article = self.create_article()
+        article.status = Article.Status.SUBMITTED
+        article.save(update_fields=['status'])
+        editor = User.objects.create_user(
+            username='editor_action',
+            password='StrongPass123!',
+        )
+        editor.profile.role = UserProfile.Role.EDITOR
+        editor.profile.save()
+        self.client.login(username='editor_action', password='StrongPass123!')
+
+        response = self.client.post(
+            reverse('articles:edit', args=[article.pk]),
+            {
+                'title': 'Изменено редактором',
+                'abstract': 'Новая аннотация',
+                'category': self.category.pk,
+                'keywords': 'Редакционный тег',
+                'pdf_file': self.pdf(),
+            },
+        )
+
+        article.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(article.title, 'Изменено редактором')
+        self.assertEqual(
+            list(article.keywords.values_list('name', flat=True)),
+            ['Редакционный тег'],
+        )
+
+    def test_editor_can_change_article_status(self):
+        article = self.create_article()
+        editor = User.objects.create_user(
+            username='editor_decision',
+            password='StrongPass123!',
+        )
+        editor.profile.role = UserProfile.Role.EDITOR
+        editor.profile.save()
+        self.client.login(username='editor_decision', password='StrongPass123!')
+
+        response = self.client.post(
+            reverse('articles:decision', args=[article.pk]),
+            {
+                'status': Article.Status.PUBLISHED,
+                'comment': 'Одобрено',
+            },
+        )
+
+        article.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(article.status, Article.Status.PUBLISHED)
+        self.assertTrue(
+            ArticleStatusHistory.objects.filter(
+                article=article,
+                status=Article.Status.PUBLISHED,
+            ).exists()
+        )
+
+
+class EditorDashboardTests(TestCase):
+    def setUp(self):
+        self.editor = User.objects.create_user(
+            username='dashboard_editor',
+            password='StrongPass123!',
+        )
+        self.editor.profile.role = UserProfile.Role.EDITOR
+        self.editor.profile.save()
+        self.reviewer = User.objects.create_user(
+            username='dashboard_reviewer',
+            password='StrongPass123!',
+        )
+        self.reviewer.profile.role = UserProfile.Role.REVIEWER
+        self.reviewer.profile.save()
+        self.category = Category.objects.create(name='Панель редактора')
+        self.article = Article.objects.create(
+            title='Статья панели редактора',
+            abstract='Аннотация',
+            category=self.category,
+            pdf_file='articles/dashboard.pdf',
+            status=Article.Status.SUBMITTED,
+        )
+        self.client.login(
+            username='dashboard_editor',
+            password='StrongPass123!',
+        )
+
+    def test_editor_can_open_dashboard(self):
+        response = self.client.get(reverse('articles:editor_dashboard'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Статья панели редактора')
+
+    def test_editor_can_assign_reviewer_from_dashboard(self):
+        response = self.client.post(
+            reverse('articles:assign_reviewer', args=[self.article.pk]),
+            {'reviewer': self.reviewer.pk},
+        )
+
+        self.article.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(
+            ReviewAssignment.objects.filter(
+                article=self.article,
+                reviewer=self.reviewer,
+            ).exists()
+        )
+        self.assertEqual(self.article.status, Article.Status.ASSIGNED)
+
+
+class DemoDataCommandTests(TestCase):
+    def test_public_page_uses_ruremedia_brand(self):
+        response = self.client.get(reverse('articles:list'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'RureMedia')
+
+    def test_seed_demo_creates_pdf_articles_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                call_command('seed_demo', verbosity=0)
+                call_command('seed_demo', verbosity=0)
+
+                demo_articles = Article.objects.filter(title__startswith='Демо:')
+                self.assertEqual(demo_articles.count(), 3)
+                for article in demo_articles:
+                    self.assertTrue(article.pdf_file)
+                    with open(article.pdf_file.path, 'rb') as pdf:
+                        contents = pdf.read()
+                    self.assertTrue(contents.startswith(b'%PDF-'))
+                    self.assertIn(b'Lorem ipsum dolor sit amet', contents)
+                    self.assertIn(
+                        b'Excepteur sint occaecat cupidatat non proident',
+                        contents,
+                    )
+                    self.assertIn(
+                        b'in culpa qui officia deserunt mollit anim id est laborum.',
+                        contents,
+                    )
+
+                self.assertEqual(
+                    ArticleAuthor.objects.filter(
+                        article__in=demo_articles
+                    ).count(),
+                    3,
+                )
+
+    def test_admin_has_navigation_back_to_site_and_editor_panel(self):
+        admin = User.objects.create_superuser(
+            username='navigation_admin',
+            email='navigation@example.com',
+            password='StrongPass123!',
+        )
+        self.client.force_login(admin)
+
+        response = self.client.get('/admin/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'На сайт RureMedia')
+        self.assertContains(response, 'Панель редактора')
+        self.assertContains(response, 'Главная админки')
+        self.assertContains(response, 'logout-form')
+        self.assertContains(response, 'RureMedia')
+        self.assertContains(response, 'Управление платформой')
+        self.assertContains(response, 'Рецензирование')
+        self.assertContains(response, 'Публикации')
+        self.assertNotContains(response, 'Последние действия')
+
+================================================================================
+File name:     urls.py
+Relative path: articles\urls.py
+Type:          .py
+Size:          855 bytes
+Last modified: 2026-12-16 21:04:28
+================================================================================
+from django.urls import path
+
+from . import views
+
+app_name = 'articles'
+
+urlpatterns = [
+    path('', views.article_list, name='list'),
+    path('editor/', views.editor_dashboard, name='editor_dashboard'),
+    path(
+        'articles/<int:pk>/assign-reviewer/',
+        views.assign_reviewer,
+        name='assign_reviewer',
+    ),
+    path('articles/create/', views.article_create, name='create'),
+    path('articles/mine/', views.my_articles, name='mine'),
+    path('articles/<int:pk>/', views.article_detail, name='detail'),
+    path('articles/<int:pk>/edit/', views.article_edit, name='edit'),
+    path('articles/<int:pk>/delete/', views.article_delete, name='delete'),
+    path('articles/<int:pk>/submit/', views.article_submit, name='submit'),
+    path('articles/<int:pk>/decision/', views.article_decision, name='decision'),
+]
+
+================================================================================
+File name:     views.py
+Relative path: articles\views.py
+Type:          .py
+Size:          9934 bytes
+Last modified: 2026-12-16 21:01:09
+================================================================================
+from django.contrib import messages
+from django.contrib.auth.models import User
+from django.contrib.auth.decorators import login_required
+from django.db import transaction
+from django.db.models import Q
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+
+from users.models import UserProfile
+
+from .forms import ArticleForm
+from .models import Article, ArticleAuthor, ArticleStatusHistory, Category, Keyword
+from reviews.models import ReviewAssignment
+
+
+def is_author(user):
+    if not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    profile = getattr(user, 'profile', None)
+    return bool(profile and profile.role in {
+        UserProfile.Role.AUTHOR,
+        UserProfile.Role.EDITOR,
+    })
+
+
+def is_editor(user):
+    if not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    profile = getattr(user, 'profile', None)
+    return bool(profile and profile.role == UserProfile.Role.EDITOR)
+
+
+def is_article_author(user, article):
+    if not user.is_authenticated:
+        return False
+    return ArticleAuthor.objects.filter(article=article, user=user).exists()
+
+
+def article_list(request):
+    articles = (
+        Article.objects.filter(status=Article.Status.PUBLISHED)
+        .select_related('category')
+        .prefetch_related('keywords')
+    )
+    query = request.GET.get('q', '').strip()
+    category = request.GET.get('category', '').strip()
+
+    if query:
+        articles = articles.filter(
+            Q(title__icontains=query)
+            | Q(abstract__icontains=query)
+            | Q(keywords__name__icontains=query)
+        ).distinct()
+    if category:
+        articles = articles.filter(category_id=category)
+
+    return render(
+        request,
+        'articles/list.html',
+        {
+            'articles': articles,
+            'query': query,
+            'category': category,
+            'categories': Category.objects.all(),
+        },
+    )
+
+
+@login_required
+def my_articles(request):
+    articles = Article.objects.filter(article_authors__user=request.user).distinct()
+    return render(request, 'articles/my_articles.html', {'articles': articles})
+
+
+def article_detail(request, pk):
+    article = get_object_or_404(
+        Article.objects.select_related('category').prefetch_related('keywords'),
+        pk=pk,
+    )
+    can_view = (
+        article.status == Article.Status.PUBLISHED
+        or is_article_author(request.user, article)
+        or is_editor(request.user)
+    )
+    if not can_view:
+        raise Http404
+
+    return render(request, 'articles/detail.html', {'article': article})
+
+
+@login_required
+def article_create(request):
+    if not is_author(request.user):
+        messages.error(request, 'Создавать статьи могут авторы.')
+        return redirect('articles:list')
+
+    if request.method == 'POST':
+        form = ArticleForm(request.POST, request.FILES)
+        if form.is_valid():
+            with transaction.atomic():
+                article = form.save()
+                ArticleAuthor.objects.create(
+                    article=article,
+                    user=request.user,
+                    is_main=True,
+                )
+                ArticleStatusHistory.objects.create(
+                    article=article,
+                    status=article.status,
+                    changed_by=request.user,
+                    comment='Статья создана',
+                )
+            messages.success(request, 'Статья сохранена как черновик.')
+            return redirect('articles:detail', pk=article.pk)
+    else:
+        form = ArticleForm()
+
+    return render(
+        request,
+        'articles/form.html',
+        {
+            'form': form,
+            'is_edit': False,
+            'available_keywords': Keyword.objects.all()[:30],
+        },
+    )
+
+
+@login_required
+def article_edit(request, pk):
+    article = get_object_or_404(Article, pk=pk)
+    if not is_editor(request.user) and not is_article_author(request.user, article):
+        raise Http404
+    if not is_editor(request.user) and article.status != Article.Status.DRAFT:
+        messages.error(request, 'Редактировать можно только черновик.')
+        return redirect('articles:detail', pk=article.pk)
+
+    if request.method == 'POST':
+        form = ArticleForm(request.POST, request.FILES, instance=article)
+        if form.is_valid():
+            form.save()
+            messages.success(request, 'Изменения сохранены.')
+            return redirect('articles:detail', pk=article.pk)
+    else:
+        form = ArticleForm(instance=article)
+
+    return render(
+        request,
+        'articles/form.html',
+        {
+            'form': form,
+            'is_edit': True,
+            'available_keywords': Keyword.objects.all()[:30],
+        },
+    )
+
+
+@login_required
+@require_POST
+def article_delete(request, pk):
+    article = get_object_or_404(Article, pk=pk)
+    if not is_editor(request.user) and not is_article_author(request.user, article):
+        raise Http404
+    if not is_editor(request.user) and article.status != Article.Status.DRAFT:
+        messages.error(request, 'Удалить можно только черновик.')
+        return redirect('articles:detail', pk=article.pk)
+
+    article.delete()
+    messages.success(request, 'Черновик удалён.')
+    return redirect('articles:mine')
+
+
+@login_required
+@require_POST
+def article_submit(request, pk):
+    article = get_object_or_404(Article, pk=pk)
+    if not is_article_author(request.user, article):
+        raise Http404
+    if article.status != Article.Status.DRAFT:
+        messages.error(request, 'Отправить можно только черновик.')
+        return redirect('articles:detail', pk=article.pk)
+
+    with transaction.atomic():
+        article.status = Article.Status.SUBMITTED
+        article.save(update_fields=['status', 'updated_at'])
+        ArticleStatusHistory.objects.create(
+            article=article,
+            status=Article.Status.SUBMITTED,
+            changed_by=request.user,
+            comment='Статья отправлена на рассмотрение',
+        )
+
+    messages.success(request, 'Статья отправлена на рассмотрение.')
+    return redirect('articles:detail', pk=article.pk)
+
+
+@login_required
+@require_POST
+def article_decision(request, pk):
+    article = get_object_or_404(Article, pk=pk)
+    if not is_editor(request.user):
+        raise Http404
+
+    status_value = request.POST.get('status')
+    allowed_statuses = {
+        Article.Status.ACCEPTED,
+        Article.Status.REVISION_REQUIRED,
+        Article.Status.REJECTED,
+        Article.Status.PUBLISHED,
+    }
+    if status_value not in allowed_statuses:
+        messages.error(request, 'Недопустимый статус статьи.')
+        return redirect('articles:detail', pk=article.pk)
+
+    with transaction.atomic():
+        article.status = status_value
+        article.save(update_fields=['status', 'updated_at'])
+        ArticleStatusHistory.objects.create(
+            article=article,
+            status=status_value,
+            changed_by=request.user,
+            comment=request.POST.get('comment', '').strip(),
+        )
+
+    messages.success(request, f'Статус изменён: {article.get_status_display()}.')
+    return redirect('articles:detail', pk=article.pk)
+
+
+@login_required
+def editor_dashboard(request):
+    if not is_editor(request.user):
+        raise Http404
+
+    status_filter = request.GET.get('status', '').strip()
+    articles = Article.objects.select_related(
+        'category'
+    ).prefetch_related(
+        'review_assignments',
+        'review_assignments__reviewer',
+        'reviews',
+    ).order_by('-updated_at')
+
+    if status_filter and status_filter in dict(Article.Status.choices):
+        articles = articles.filter(status=status_filter)
+
+    reviewers = User.objects.filter(
+        profile__role=UserProfile.Role.REVIEWER
+    ).distinct()
+
+    return render(
+        request,
+        'articles/editor_dashboard.html',
+        {
+            'articles': articles,
+            'status_filter': status_filter,
+            'statuses': Article.Status.choices,
+            'reviewers': reviewers,
+        },
+    )
+
+
+@login_required
+@require_POST
+def assign_reviewer(request, pk):
+    if not is_editor(request.user):
+        raise Http404
+
+    article = get_object_or_404(Article, pk=pk)
+    reviewer = get_object_or_404(
+        User,
+        pk=request.POST.get('reviewer'),
+        profile__role=UserProfile.Role.REVIEWER,
+    )
+
+    _, created = ReviewAssignment.objects.get_or_create(
+        article=article,
+        reviewer=reviewer,
+        defaults={'assigned_by': request.user},
+    )
+    if created:
+        if article.status == Article.Status.SUBMITTED:
+            article.status = Article.Status.ASSIGNED
+            article.save(update_fields=['status', 'updated_at'])
+            ArticleStatusHistory.objects.create(
+                article=article,
+                status=Article.Status.ASSIGNED,
+                changed_by=request.user,
+                comment=f'Назначен рецензент: {reviewer.username}',
+            )
+        messages.success(request, f'Рецензент {reviewer.username} назначен.')
+    else:
+        messages.info(request, 'Этот рецензент уже назначен статье.')
+
+    return redirect('articles:editor_dashboard')
+
+================================================================================
+File name:     __init__.py
+Relative path: articles\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:19
+================================================================================
+
+
+================================================================================
+File name:     __init__.py
+Relative path: articles\management\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:31:13
+================================================================================
+
+
+================================================================================
+File name:     seed_demo.py
+Relative path: articles\management\commands\seed_demo.py
+Type:          .py
+Size:          11224 bytes
+Last modified: 2026-12-08 12:00:54
+================================================================================
+from django.core.files.base import ContentFile
+from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission
+from django.core.management.base import BaseCommand
+import textwrap
+
+from articles.models import (
+    Article,
+    ArticleAuthor,
+    ArticleStatusHistory,
+    Category,
+    Keyword,
+)
+from reviews.models import ReviewAssignment
+from users.models import UserProfile
+
+
+LOREM_IPSUM = (
+    'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor '
+    'incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis '
+    'nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. '
+    'Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore '
+    'eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt '
+    'in culpa qui officia deserunt mollit anim id est laborum.'
+)
+
+
+def create_sample_pdf():
+    lines = textwrap.wrap(
+        LOREM_IPSUM,
+        width=78,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    text_commands = ''.join(
+        f'({escape_pdf_text(line)}) Tj\nT*\n' for line in lines
+    )
+    stream = (
+        'BT\n/F1 11 Tf\n50 750 Td\n14 TL\n'
+        f'{text_commands}'
+        'ET\n'
+    ).encode('ascii')
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+        b'/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        b'<< /Length ' + str(len(stream)).encode('ascii') + b' >>\nstream\n'
+        + stream + b'endstream',
+    ]
+
+    pdf = bytearray(b'%PDF-1.4\n')
+    offsets = [0]
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf.extend(f'{index} 0 obj\n'.encode('ascii'))
+        pdf.extend(obj)
+        pdf.extend(b'\nendobj\n')
+
+    xref_offset = len(pdf)
+    pdf.extend(f'xref\n0 {len(offsets)}\n'.encode('ascii'))
+    pdf.extend(b'0000000000 65535 f \n')
+    for offset in offsets[1:]:
+        pdf.extend(f'{offset:010d} 00000 n \n'.encode('ascii'))
+    pdf.extend(
+        f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\n'
+        f'startxref\n{xref_offset}\n%%EOF\n'.encode('ascii')
+    )
+    return bytes(pdf)
+
+
+def escape_pdf_text(text):
+    return text.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+
+
+class Command(BaseCommand):
+    help = 'Создаёт базовые категории и демонстрационные аккаунты'
+
+    def handle(self, *args, **options):
+        categories = [
+            'Информационные технологии',
+            'Компьютерные науки',
+            'Инженерия',
+            'Математика',
+            'Физика',
+            'Экономика',
+            'Педагогика',
+            'Обществознание',
+            'Биология',
+            'Медицина',
+        ]
+        for name in categories:
+            Category.objects.get_or_create(name=name)
+
+        keywords = [
+            'Django',
+            'Flask',
+            'Python',
+            'REST API',
+            'База данных',
+            'Искусственный интеллект',
+            'Информационная безопасность',
+            'Машинное обучение',
+        ]
+        for name in keywords:
+            Keyword.objects.get_or_create(name=name)
+
+        accounts = [
+            {
+                'username': 'admin',
+                'role': None,
+                'first_name': 'Администратор',
+                'last_name': 'Системы',
+                'email': 'admin@example.com',
+                'staff': True,
+                'superuser': True,
+            },
+            {
+                'username': 'admin1',
+                'role': UserProfile.Role.AUTHOR,
+                'first_name': 'Ислам',
+                'last_name': 'Автор',
+                'email': 'admin1@example.com',
+                'staff': False,
+                'superuser': False,
+            },
+            {
+                'username': 'admin2',
+                'role': UserProfile.Role.REVIEWER,
+                'first_name': 'Алина',
+                'last_name': 'Рецензент',
+                'email': 'admin2@example.com',
+                'staff': False,
+                'superuser': False,
+            },
+            {
+                'username': 'admin3',
+                'role': UserProfile.Role.EDITOR,
+                'first_name': 'Диана',
+                'last_name': 'Редактор',
+                'email': 'admin3@example.com',
+                'staff': True,
+                'superuser': False,
+            },
+            {
+                'username': 'admin4',
+                'role': UserProfile.Role.AUTHOR,
+                'first_name': 'Марат',
+                'last_name': 'Автор',
+                'email': 'admin4@example.com',
+                'staff': False,
+                'superuser': False,
+            },
+        ]
+
+        for account in accounts:
+            username = account['username']
+            user = User.objects.filter(username=username).first()
+            if user is None:
+                if account['superuser']:
+                    user = User.objects.create_superuser(
+                        username=username,
+                        email=account['email'],
+                        password='123',
+                    )
+                else:
+                    user = User.objects.create_user(
+                        username=username,
+                        email=account['email'],
+                        password='123',
+                    )
+
+            user.first_name = account['first_name']
+            user.last_name = account['last_name']
+            user.email = account['email']
+            user.is_staff = account['staff']
+            user.is_superuser = account['superuser']
+            user.set_password('123')
+            user.save()
+
+            if account['role'] is not None:
+                user.profile.role = account['role']
+                user.profile.save()
+
+            if username == 'admin3':
+                permissions = Permission.objects.filter(
+                    content_type__app_label__in=['articles', 'reviews', 'users']
+                )
+                user.user_permissions.set(permissions)
+
+        author = User.objects.get(username='admin1')
+        second_author = User.objects.get(username='admin4')
+        reviewer = User.objects.get(username='admin2')
+        editor = User.objects.get(username='admin3')
+
+        demo_articles = [
+            {
+                'title': 'Демо: Разработка веб-приложений на Django',
+                'abstract': (
+                    'Учебная статья о структуре Django-проекта, моделях данных '
+                    'и создании серверных веб-приложений.'
+                ),
+                'category': 'Информационные технологии',
+                'keywords': ['Django', 'Python', 'База данных'],
+                'status': Article.Status.PUBLISHED,
+                'author': author,
+                'reviewer': None,
+            },
+            {
+                'title': 'Демо: Проектирование REST API для публикаций',
+                'abstract': (
+                    'Пример проектирования REST API с проверкой прав доступа, '
+                    'валидацией запросов и документированием эндпоинтов.'
+                ),
+                'category': 'Компьютерные науки',
+                'keywords': ['REST API', 'Python'],
+                'status': Article.Status.UNDER_REVIEW,
+                'author': author,
+                'reviewer': reviewer,
+            },
+            {
+                'title': 'Демо: Контроль качества импортируемых данных',
+                'abstract': (
+                    'Пример обработки наборов данных, проверки значений и '
+                    'подготовки результата к сохранению в базе данных.'
+                ),
+                'category': 'Математика',
+                'keywords': ['База данных', 'Машинное обучение'],
+                'status': Article.Status.SUBMITTED,
+                'author': second_author,
+                'reviewer': None,
+            },
+        ]
+
+        for sample in demo_articles:
+            category = Category.objects.get(name=sample['category'])
+            article, _ = Article.objects.get_or_create(
+                title=sample['title'],
+                defaults={
+                    'abstract': sample['abstract'],
+                    'category': category,
+                    'status': sample['status'],
+                    'pdf_file': '',
+                },
+            )
+            if article.pdf_file and article.pdf_file.storage.exists(article.pdf_file.name):
+                article.pdf_file.storage.delete(article.pdf_file.name)
+            article.pdf_file.save(
+                f'demo-article-{article.pk}.pdf',
+                ContentFile(create_sample_pdf()),
+                save=True,
+            )
+
+            ArticleAuthor.objects.get_or_create(
+                article=article,
+                user=sample['author'],
+                defaults={'is_main': True},
+            )
+            article.keywords.add(
+                *(Keyword.objects.get(name=name) for name in sample['keywords'])
+            )
+
+            if sample['reviewer']:
+                ReviewAssignment.objects.get_or_create(
+                    article=article,
+                    reviewer=sample['reviewer'],
+                    defaults={'assigned_by': editor},
+                )
+
+            history_comment = 'Демонстрационная запись начального статуса'
+            if not article.status_history.filter(
+                status=sample['status'],
+                comment=history_comment,
+            ).exists():
+                ArticleStatusHistory.objects.create(
+                    article=article,
+                    status=sample['status'],
+                    changed_by=editor,
+                    comment=history_comment,
+                )
+
+        self.stdout.write(self.style.SUCCESS(
+            'Демо-данные готовы: 10 категорий, 8 ключевых слов, '
+            '5 аккаунтов и 3 образца статей.'
+        ))
+
+
+================================================================================
+File name:     __init__.py
+Relative path: articles\management\commands\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:31:13
+================================================================================
+
+
+================================================================================
+File name:     0001_initial.py
+Relative path: articles\migrations\0001_initial.py
+Type:          .py
+Size:          5780 bytes
+Last modified: 2026-12-08 10:09:02
+================================================================================
+# Generated by Django 6.1.4 on 2026-12-08 04:09
+
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    initial = True
+
+    dependencies = [
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='Article',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('title', models.CharField(max_length=255, verbose_name='Название')),
+                ('abstract', models.TextField(verbose_name='Аннотация')),
+                ('pdf_file', models.FileField(upload_to='articles/%Y/%m/', verbose_name='PDF-файл')),
+                ('status', models.CharField(choices=[('draft', 'Черновик'), ('submitted', 'Отправлена'), ('assigned', 'Рецензент назначен'), ('under_review', 'На рецензировании'), ('revision_required', 'Требуется доработка'), ('accepted', 'Принята'), ('published', 'Опубликована'), ('rejected', 'Отклонена')], default='draft', max_length=20, verbose_name='Статус')),
+                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='Создана')),
+                ('updated_at', models.DateTimeField(auto_now=True, verbose_name='Обновлена')),
+            ],
+            options={
+                'verbose_name': 'Статья',
+                'verbose_name_plural': 'Статьи',
+                'ordering': ['-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='Category',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('name', models.CharField(max_length=150, unique=True, verbose_name='Название')),
+            ],
+            options={
+                'verbose_name': 'Категория',
+                'verbose_name_plural': 'Категории',
+                'ordering': ['name'],
+            },
+        ),
+        migrations.CreateModel(
+            name='Keyword',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('name', models.CharField(max_length=100, unique=True, verbose_name='Ключевое слово')),
+            ],
+            options={
+                'verbose_name': 'Ключевое слово',
+                'verbose_name_plural': 'Ключевые слова',
+                'ordering': ['name'],
+            },
+        ),
+        migrations.CreateModel(
+            name='ArticleStatusHistory',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('status', models.CharField(choices=[('draft', 'Черновик'), ('submitted', 'Отправлена'), ('assigned', 'Рецензент назначен'), ('under_review', 'На рецензировании'), ('revision_required', 'Требуется доработка'), ('accepted', 'Принята'), ('published', 'Опубликована'), ('rejected', 'Отклонена')], max_length=20, verbose_name='Статус')),
+                ('comment', models.TextField(blank=True, verbose_name='Комментарий')),
+                ('changed_at', models.DateTimeField(auto_now_add=True, verbose_name='Дата изменения')),
+                ('article', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='status_history', to='articles.article')),
+                ('changed_by', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='article_status_changes', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'verbose_name': 'История статуса статьи',
+                'verbose_name_plural': 'История статусов статей',
+                'ordering': ['-changed_at'],
+            },
+        ),
+        migrations.AddField(
+            model_name='article',
+            name='category',
+            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='articles', to='articles.category', verbose_name='Категория'),
+        ),
+        migrations.AddField(
+            model_name='article',
+            name='keywords',
+            field=models.ManyToManyField(blank=True, related_name='articles', to='articles.keyword', verbose_name='Ключевые слова'),
+        ),
+        migrations.CreateModel(
+            name='ArticleAuthor',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('is_main', models.BooleanField(default=False, verbose_name='Главный автор')),
+                ('article', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='article_authors', to='articles.article')),
+                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='authored_articles', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'verbose_name': 'Автор статьи',
+                'verbose_name_plural': 'Авторы статей',
+                'constraints': [models.UniqueConstraint(fields=('article', 'user'), name='unique_article_author')],
+            },
+        ),
+    ]
+
+
+================================================================================
+File name:     __init__.py
+Relative path: articles\migrations\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:19
+================================================================================
+
+
+================================================================================
+File name:     asgi.py
+Relative path: config\asgi.py
+Type:          .py
+Size:          405 bytes
+Last modified: 2026-12-08 10:03:18
+================================================================================
+"""
+ASGI config for config project.
+
+It exposes the ASGI callable as a module-level variable named ``application``.
+
+For more information on this file, see
+https://docs.djangoproject.com/en/6.1/howto/deployment/asgi/
+"""
+
+import os
+
+from django.core.asgi import get_asgi_application
+
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+
+application = get_asgi_application()
+
+
+================================================================================
+File name:     settings.py
+Relative path: config\settings.py
+Type:          .py
+Size:          4791 bytes
+Last modified: 2026-12-08 10:47:49
+================================================================================
+"""
+Django settings for config project.
+
+Generated by 'django-admin startproject' using Django 6.1.4.
+
+For more information on this file, see
+https://docs.djangoproject.com/en/6.1/topics/settings/
+
+For the full list of settings and their values, see
+https://docs.djangoproject.com/en/6.1/ref/settings/
+"""
+
+from pathlib import Path
+
+from dotenv import load_dotenv
+import os
+
+# Build paths inside the project like this: BASE_DIR / 'subdir'.
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / '.env')
+
+
+# Quick-start development settings - unsuitable for production
+# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-change-me-before-production')
+
+# SECURITY WARNING: don't run with debug turned on in production!
+DEBUG = os.getenv('DEBUG', 'True').lower() in {'1', 'true', 'yes', 'on'}
+
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost').split(',')
+    if host.strip()
+]
+
+
+# Application definition
+
+INSTALLED_APPS = [
+    'django.contrib.admin',
+    'django.contrib.auth',
+    'django.contrib.contenttypes',
+    'django.contrib.sessions',
+    'django.contrib.messages',
+    'django.contrib.staticfiles',
+    'rest_framework',
+    'django_filters',
+    'users.apps.UsersConfig',
+    'articles.apps.ArticlesConfig',
+    'reviews.apps.ReviewsConfig',
+    'api.apps.ApiConfig',
+]
+
+MIDDLEWARE = [
+    'django.middleware.security.SecurityMiddleware',
+    'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.common.CommonMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+]
+
+ROOT_URLCONF = 'config.urls'
+
+TEMPLATES = [
+    {
+        'BACKEND': 'django.template.backends.django.DjangoTemplates',
+        'DIRS': [BASE_DIR / 'templates'],
+        'APP_DIRS': True,
+        'OPTIONS': {
+            'context_processors': [
+                'django.template.context_processors.request',
+                'django.contrib.auth.context_processors.auth',
+                'django.contrib.messages.context_processors.messages',
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = 'config.wsgi.application'
+
+
+# Database
+# https://docs.djangoproject.com/en/6.1/ref/settings/#databases
+
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
+}
+
+
+# Password validation
+# https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
+
+AUTH_PASSWORD_VALIDATORS = [
+    {
+        'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator',
+    },
+    {
+        'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',
+    },
+    {
+        'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator',
+    },
+    {
+        'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator',
+    },
+]
+
+
+# Internationalization
+# https://docs.djangoproject.com/en/6.1/topics/i18n/
+
+LANGUAGE_CODE = 'ru'
+
+TIME_ZONE = 'Asia/Bishkek'
+
+USE_I18N = True
+
+USE_TZ = True
+
+
+# Static files (CSS, JavaScript, Images)
+# https://docs.djangoproject.com/en/6.1/howto/static-files/
+
+STATIC_URL = 'static/'
+STATICFILES_DIRS = [BASE_DIR / 'static']
+
+MEDIA_URL = 'media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'rest_framework.authentication.SessionAuthentication',
+    ],
+    'DEFAULT_PERMISSION_CLASSES': [
+        'rest_framework.permissions.IsAuthenticatedOrReadOnly',
+    ],
+    'DEFAULT_FILTER_BACKENDS': [
+        'django_filters.rest_framework.DjangoFilterBackend',
+        'rest_framework.filters.SearchFilter',
+        'rest_framework.filters.OrderingFilter',
+    ],
+}
+
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', 'True').lower() in {'1', 'true', 'yes', 'on'}
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+
+
+# Email
+# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+
+EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+
+LOGIN_URL = 'users:login'
+LOGIN_REDIRECT_URL = 'users:profile'
+LOGOUT_REDIRECT_URL = 'users:login'
+
+
+================================================================================
+File name:     urls.py
+Relative path: config\urls.py
+Type:          .py
+Size:          695 bytes
+Last modified: 2026-12-16 21:04:17
+================================================================================
+from django.contrib import admin
+from django.conf import settings
+from django.conf.urls.static import static
+from django.urls import include, path
+
+admin.site.site_header = 'RureMedia — управление платформой'
+admin.site.site_title = 'RureMedia'
+admin.site.index_title = 'Панель администрирования RureMedia'
+
+urlpatterns = [
+    path('admin/', admin.site.urls),
+    path('', include('articles.urls')),
+    path('users/', include('users.urls')),
+    path('reviews/', include('reviews.urls')),
+    path('api/', include('api.urls')),
+]
+
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+================================================================================
+File name:     wsgi.py
+Relative path: config\wsgi.py
+Type:          .py
+Size:          405 bytes
+Last modified: 2026-12-08 10:03:18
+================================================================================
+"""
+WSGI config for config project.
+
+It exposes the WSGI callable as a module-level variable named ``application``.
+
+For more information on this file, see
+https://docs.djangoproject.com/en/6.1/howto/deployment/wsgi/
+"""
+
+import os
+
+from django.core.wsgi import get_wsgi_application
+
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+
+application = get_wsgi_application()
+
+
+================================================================================
+File name:     __init__.py
+Relative path: config\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:18
+================================================================================
+
+
+================================================================================
+File name:     admin.py
+Relative path: reviews\admin.py
+Type:          .py
+Size:          554 bytes
+Last modified: 2026-12-08 12:00:54
+================================================================================
+from django.contrib import admin
+
+from .models import Review, ReviewAssignment
+
+
+@admin.register(Review)
+class ReviewAdmin(admin.ModelAdmin):
+    list_display = ('article', 'reviewer', 'score', 'decision', 'created_at')
+    list_filter = ('decision',)
+    search_fields = ('article__title', 'reviewer__username', 'text')
+
+
+@admin.register(ReviewAssignment)
+class ReviewAssignmentAdmin(admin.ModelAdmin):
+    list_display = ('article', 'reviewer', 'assigned_by', 'assigned_at')
+    search_fields = ('article__title', 'reviewer__username')
+
+
+================================================================================
+File name:     apps.py
+Relative path: reviews\apps.py
+Type:          .py
+Size:          145 bytes
+Last modified: 2026-12-08 11:50:35
+================================================================================
+from django.apps import AppConfig
+
+
+class ReviewsConfig(AppConfig):
+    name = 'reviews'
+    verbose_name = 'Рецензирование'
+
+
+================================================================================
+File name:     forms.py
+Relative path: reviews\forms.py
+Type:          .py
+Size:          483 bytes
+Last modified: 2026-12-08 11:05:05
+================================================================================
+from django import forms
+
+from .models import Review
+
+
+class ReviewForm(forms.ModelForm):
+    class Meta:
+        model = Review
+        fields = ('text', 'score', 'decision')
+        labels = {
+            'text': 'Текст рецензии',
+            'score': 'Оценка от 1 до 10',
+            'decision': 'Рекомендованное решение',
+        }
+        widgets = {
+            'text': forms.Textarea(attrs={'rows': 8}),
+        }
+
+
+================================================================================
+File name:     models.py
+Relative path: reviews\models.py
+Type:          .py
+Size:          2729 bytes
+Last modified: 2026-12-08 10:18:02
+================================================================================
+from django.db import models
+from django.contrib.auth.models import User
+from django.core.validators import MinValueValidator, MaxValueValidator
+
+from articles.models import Article
+
+
+class ReviewAssignment(models.Model):
+    article = models.ForeignKey(
+        Article,
+        on_delete=models.CASCADE,
+        related_name='review_assignments',
+    )
+    reviewer = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='review_assignments',
+    )
+    assigned_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='created_review_assignments',
+    )
+    assigned_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Назначение рецензента'
+        verbose_name_plural = 'Назначения рецензентов'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['article', 'reviewer'],
+                name='unique_article_review_assignment',
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.reviewer.username}: {self.article.title}'
+
+
+class Review(models.Model):
+    class Decision(models.TextChoices):
+        ACCEPT = 'accept', 'Рекомендовать принятие'
+        REVISION = 'revision', 'Требуются доработки'
+        REJECT = 'reject', 'Рекомендовать отклонение'
+
+    article = models.ForeignKey(
+        Article,
+        on_delete=models.CASCADE,
+        related_name='reviews',
+    )
+    reviewer = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='article_reviews',
+    )
+    text = models.TextField(verbose_name='Текст рецензии')
+    score = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+        verbose_name='Оценка',
+    )
+    decision = models.CharField(
+        max_length=20,
+        choices=Decision.choices,
+        verbose_name='Решение',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создана')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлена')
+
+    class Meta:
+        verbose_name = 'Рецензия'
+        verbose_name_plural = 'Рецензии'
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['article', 'reviewer'],
+                name='unique_article_reviewer',
+            )
+        ]
+
+    def __str__(self):
+        return f'Рецензия на «{self.article.title}» от {self.reviewer.username}'
+
+
+================================================================================
+File name:     tests.py
+Relative path: reviews\tests.py
+Type:          .py
+Size:          3298 bytes
+Last modified: 2026-12-08 11:05:29
+================================================================================
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+
+from articles.models import Article, Category
+from users.models import UserProfile
+
+from .models import Review, ReviewAssignment
+
+
+class ReviewerPagesTests(TestCase):
+    def setUp(self):
+        self.reviewer = User.objects.create_user(
+            username='reviewer_page',
+            password='StrongPass123!',
+        )
+        self.reviewer.profile.role = UserProfile.Role.REVIEWER
+        self.reviewer.profile.save()
+        self.editor = User.objects.create_user(
+            username='editor_page',
+            password='StrongPass123!',
+        )
+        self.editor.profile.role = UserProfile.Role.EDITOR
+        self.editor.profile.save()
+        self.category = Category.objects.create(name='Рецензирование')
+        self.article = Article.objects.create(
+            title='Статья для рецензии',
+            abstract='Аннотация назначенной статьи',
+            category=self.category,
+            pdf_file='articles/review.pdf',
+        )
+
+    def test_reviewer_can_open_assigned_articles(self):
+        ReviewAssignment.objects.create(
+            article=self.article,
+            reviewer=self.reviewer,
+            assigned_by=self.editor,
+        )
+        self.client.login(
+            username='reviewer_page',
+            password='StrongPass123!',
+        )
+
+        response = self.client.get(reverse('reviews:assigned'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Статья для рецензии')
+
+    def test_unassigned_reviewer_cannot_open_review_page(self):
+        self.client.login(
+            username='reviewer_page',
+            password='StrongPass123!',
+        )
+
+        response = self.client.get(
+            reverse('reviews:submit', args=[self.article.pk])
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_reviewer_can_submit_and_update_review(self):
+        ReviewAssignment.objects.create(
+            article=self.article,
+            reviewer=self.reviewer,
+            assigned_by=self.editor,
+        )
+        self.client.login(
+            username='reviewer_page',
+            password='StrongPass123!',
+        )
+        url = reverse('reviews:submit', args=[self.article.pk])
+
+        created = self.client.post(
+            url,
+            {
+                'text': 'Текст первой рецензии',
+                'score': 8,
+                'decision': 'accept',
+            },
+        )
+        updated = self.client.post(
+            url,
+            {
+                'text': 'Обновленный текст рецензии',
+                'score': 9,
+                'decision': 'revision',
+            },
+        )
+
+        review = Review.objects.get(
+            article=self.article,
+            reviewer=self.reviewer,
+        )
+        self.assertEqual(created.status_code, 302)
+        self.assertEqual(updated.status_code, 302)
+        self.assertEqual(review.text, 'Обновленный текст рецензии')
+        self.assertEqual(review.score, 9)
+
+
+================================================================================
+File name:     urls.py
+Relative path: reviews\urls.py
+Type:          .py
+Size:          249 bytes
+Last modified: 2026-12-08 11:05:05
+================================================================================
+from django.urls import path
+
+from . import views
+
+app_name = 'reviews'
+
+urlpatterns = [
+    path('assigned/', views.assigned_articles, name='assigned'),
+    path('articles/<int:article_pk>/review/', views.submit_review, name='submit'),
+]
+
+
+================================================================================
+File name:     views.py
+Relative path: reviews\views.py
+Type:          .py
+Size:          2659 bytes
+Last modified: 2026-12-08 11:05:05
+================================================================================
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
+
+from articles.models import Article
+from users.models import UserProfile
+
+from .forms import ReviewForm
+from .models import Review, ReviewAssignment
+
+
+def is_reviewer(user):
+    if not user.is_authenticated:
+        return False
+    return bool(
+        user.is_superuser
+        or getattr(getattr(user, 'profile', None), 'role', None)
+        == UserProfile.Role.REVIEWER
+    )
+
+
+@login_required
+def assigned_articles(request):
+    if not is_reviewer(request.user):
+        raise Http404
+
+    assignments = ReviewAssignment.objects.filter(
+        reviewer=request.user
+    ).select_related('article', 'article__category').order_by('-assigned_at')
+
+    article_ids = assignments.values_list('article_id', flat=True)
+    completed_ids = set(
+        Review.objects.filter(
+            article_id__in=article_ids,
+            reviewer=request.user,
+        ).values_list('article_id', flat=True)
+    )
+
+    return render(
+        request,
+        'reviews/assigned.html',
+        {
+            'assignments': assignments,
+            'completed_ids': completed_ids,
+        },
+    )
+
+
+@login_required
+def submit_review(request, article_pk):
+    if not is_reviewer(request.user):
+        raise Http404
+
+    article = get_object_or_404(Article, pk=article_pk)
+    assignment = get_object_or_404(
+        ReviewAssignment,
+        article=article,
+        reviewer=request.user,
+    )
+    existing_review = Review.objects.filter(
+        article=article,
+        reviewer=request.user,
+    ).first()
+
+    if request.method == 'POST':
+        form = ReviewForm(
+            request.POST,
+            instance=existing_review,
+        )
+        if form.is_valid():
+            review = form.save(commit=False)
+            review.article = article
+            review.reviewer = request.user
+            review.save()
+            if existing_review:
+                messages.success(request, 'Рецензия обновлена.')
+            else:
+                messages.success(request, 'Рецензия сохранена.')
+            return redirect('reviews:assigned')
+    else:
+        form = ReviewForm(instance=existing_review)
+
+    return render(
+        request,
+        'reviews/submit.html',
+        {
+            'article': article,
+            'assignment': assignment,
+            'form': form,
+            'existing_review': existing_review,
+        },
+    )
+
+
+================================================================================
+File name:     __init__.py
+Relative path: reviews\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:19
+================================================================================
+
+
+================================================================================
+File name:     0001_initial.py
+Relative path: reviews\migrations\0001_initial.py
+Type:          .py
+Size:          2049 bytes
+Last modified: 2026-12-08 10:09:02
+================================================================================
+# Generated by Django 6.1.4 on 2026-12-08 04:09
+
+import django.core.validators
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    initial = True
+
+    dependencies = [
+        ('articles', '0001_initial'),
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='Review',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('text', models.TextField(verbose_name='Текст рецензии')),
+                ('score', models.PositiveSmallIntegerField(validators=[django.core.validators.MinValueValidator(1), django.core.validators.MaxValueValidator(10)], verbose_name='Оценка')),
+                ('decision', models.CharField(choices=[('accept', 'Рекомендовать принятие'), ('revision', 'Требуются доработки'), ('reject', 'Рекомендовать отклонение')], max_length=20, verbose_name='Решение')),
+                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='Создана')),
+                ('updated_at', models.DateTimeField(auto_now=True, verbose_name='Обновлена')),
+                ('article', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='reviews', to='articles.article')),
+                ('reviewer', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='article_reviews', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'verbose_name': 'Рецензия',
+                'verbose_name_plural': 'Рецензии',
+                'ordering': ['-created_at'],
+                'constraints': [models.UniqueConstraint(fields=('article', 'reviewer'), name='unique_article_reviewer')],
+            },
+        ),
+    ]
+
+
+================================================================================
+File name:     0002_reviewassignment.py
+Relative path: reviews\migrations\0002_reviewassignment.py
+Type:          .py
+Size:          1542 bytes
+Last modified: 2026-12-08 10:18:58
+================================================================================
+# Generated by Django 6.1.4 on 2026-12-08 04:18
+
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    dependencies = [
+        ('articles', '0001_initial'),
+        ('reviews', '0001_initial'),
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='ReviewAssignment',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('assigned_at', models.DateTimeField(auto_now_add=True)),
+                ('article', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='review_assignments', to='articles.article')),
+                ('assigned_by', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='created_review_assignments', to=settings.AUTH_USER_MODEL)),
+                ('reviewer', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='review_assignments', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'verbose_name': 'Назначение рецензента',
+                'verbose_name_plural': 'Назначения рецензентов',
+                'constraints': [models.UniqueConstraint(fields=('article', 'reviewer'), name='unique_article_review_assignment')],
+            },
+        ),
+    ]
+
+
+================================================================================
+File name:     __init__.py
+Relative path: reviews\migrations\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:19
+================================================================================
+
+
+================================================================================
+File name:     admin-dashboard.css
+Relative path: static\css\admin-dashboard.css
+Type:          .css
+Size:          4324 bytes
+Last modified: 2026-12-16 20:47:34
+================================================================================
+:root {
+    --rm-admin-ink: #18181b;
+    --rm-admin-muted: #71717a;
+    --rm-admin-border: #e4e4e7;
+    --rm-admin-crimson: #9e1b32;
+    --rm-admin-crimson-dark: #7d1427;
+    --rm-admin-crimson-soft: #fdf2f4;
+    --rm-admin-crimson-border: #e8c5cc;
+    --rm-admin-surface: #ffffff;
+}
+
+.dashboard #content {
+    width: 100%;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 14px 18px;
+}
+
+.dashboard #content-main {
+    float: none;
+    width: 100%;
+}
+
+.sc-admin-dashboard {
+    color: var(--rm-admin-ink);
+}
+
+.sc-admin-welcome {
+    margin: 0 0 14px;
+    padding: 16px 18px;
+    border: 1px solid var(--rm-admin-border);
+    border-left: 3px solid var(--rm-admin-crimson);
+    border-radius: 7px;
+    background: var(--rm-admin-surface);
+}
+
+.sc-admin-eyebrow {
+    margin: 0 0 3px;
+    color: var(--rm-admin-crimson);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.sc-admin-welcome h1 {
+    margin: 0 0 4px;
+    color: var(--rm-admin-ink);
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 20px;
+}
+
+.sc-admin-welcome > p:not(.sc-admin-eyebrow) {
+    margin: 0;
+    color: var(--rm-admin-muted);
+    font-size: 12.5px;
+}
+
+.sc-admin-quicklinks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-top: 12px;
+}
+
+.sc-admin-quicklinks a,
+.sc-admin-model-actions a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 29px;
+    padding: 4px 10px;
+    border: 1px solid var(--rm-admin-border);
+    border-radius: 5px;
+    background: #ffffff;
+    color: #3f3f46 !important;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none !important;
+}
+
+.sc-admin-quicklinks a:hover,
+.sc-admin-model-actions a:hover {
+    border-color: var(--rm-admin-crimson-border);
+    background: var(--rm-admin-crimson-soft);
+    color: var(--rm-admin-crimson) !important;
+}
+
+.sc-admin-quicklinks .sc-admin-primary {
+    border-color: var(--rm-admin-crimson);
+    background: var(--rm-admin-crimson);
+    color: #ffffff !important;
+}
+
+.sc-admin-quicklinks .sc-admin-primary:hover {
+    border-color: var(--rm-admin-crimson-dark);
+    background: var(--rm-admin-crimson-dark);
+    color: #ffffff !important;
+}
+
+.sc-admin-app-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    gap: 12px;
+}
+
+.sc-admin-app-card {
+    overflow: hidden;
+    border: 1px solid var(--rm-admin-border);
+    border-radius: 7px;
+    background: var(--rm-admin-surface);
+}
+
+.sc-admin-app-card > header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--rm-admin-border);
+    background: #fafafa;
+}
+
+.sc-admin-app-icon {
+    display: grid;
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    place-items: center;
+    border: 1px solid var(--rm-admin-crimson-border);
+    border-radius: 5px;
+    background: var(--rm-admin-crimson-soft);
+    color: var(--rm-admin-crimson);
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.sc-admin-app-card h2 {
+    margin: 0;
+    color: var(--rm-admin-ink);
+    font-size: 14.5px;
+}
+
+.sc-admin-app-card header p {
+    margin: 1px 0 0;
+    color: var(--rm-admin-muted);
+    font-size: 11.5px;
+}
+
+.sc-admin-model-list {
+    padding: 2px 14px;
+}
+
+.sc-admin-model {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 0;
+    border-bottom: 1px solid #f4f4f5;
+}
+
+.sc-admin-model:last-child {
+    border-bottom: 0;
+}
+
+.sc-admin-model-name {
+    color: var(--rm-admin-ink) !important;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.sc-admin-model p {
+    margin: 2px 0 0;
+    color: var(--rm-admin-muted);
+    font-size: 11px;
+}
+
+.sc-admin-model-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 5px;
+}
+
+.sc-admin-model-actions a {
+    min-height: 26px;
+    padding: 3px 8px;
+    font-size: 11px;
+}
+
+.sc-admin-empty {
+    padding: 16px;
+    border: 1px solid var(--rm-admin-border);
+    border-radius: 7px;
+    background: var(--rm-admin-surface);
+}
+
+@media (max-width: 760px) {
+    .sc-admin-app-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+================================================================================
+File name:     admin-navigation.css
+Relative path: static\css\admin-navigation.css
+Type:          .css
+Size:          3713 bytes
+Last modified: 2026-12-16 20:47:24
+================================================================================
+*,
+*::before,
+*::after {
+    animation: none !important;
+    transition: none !important;
+}
+
+body {
+    background: #f7f7f9;
+    color: #18181b;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 13px;
+}
+
+#header {
+    padding: 8px 18px;
+    border-top: 3px solid #9e1b32;
+    border-bottom: 1px solid #e4e4e7;
+    background: #ffffff;
+    color: #18181b;
+}
+
+#branding #site-name a {
+    color: #9e1b32 !important;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+#user-tools,
+#header #user-tools a,
+#header #user-tools button {
+    color: #3f3f46;
+    font-size: 12px;
+}
+
+#branding #site-name a:hover,
+#header #user-tools a:hover {
+    color: #7d1427;
+}
+
+.admin-shortcuts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 6px 18px 8px;
+}
+
+.admin-shortcuts a {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px solid #e4e4e7;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #3f3f46;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+#header .admin-shortcuts a {
+    color: #3f3f46 !important;
+}
+
+.admin-shortcuts a:hover,
+.admin-shortcuts a:focus {
+    border-color: #e8c5cc;
+    background: #fdf2f4;
+    color: #9e1b32 !important;
+}
+
+#breadcrumbs,
+.breadcrumbs {
+    padding: 7px 18px;
+    border-bottom: 1px solid #e4e4e7;
+    background: #fafafa;
+    color: #71717a;
+    font-size: 12px;
+}
+
+#breadcrumbs a,
+#breadcrumbs a:link,
+#breadcrumbs a:visited,
+.breadcrumbs a,
+.breadcrumbs a:link,
+.breadcrumbs a:visited {
+    color: #9e1b32;
+}
+
+.module,
+.inline-group,
+#changelist,
+#changelist-filter {
+    overflow: hidden;
+    border: 1px solid #e4e4e7;
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.module caption,
+.module h2,
+.inline-group h2,
+#changelist-filter h2 {
+    padding: 7px 12px;
+    border-bottom: 1px solid #e8c5cc;
+    background: #fdf2f4;
+    color: #9e1b32;
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+#changelist .results thead th {
+    background: #fafafa;
+    color: #3f3f46;
+    font-size: 12px;
+}
+
+#changelist .results tbody tr:nth-child(even),
+.results tbody tr:nth-child(even) {
+    background: #fafafa;
+}
+
+#changelist .results tbody tr:hover td,
+.results tbody tr:hover td {
+    background: #fdf2f4;
+}
+
+input[type="submit"],
+input[type="button"],
+button,
+.submit-row input,
+.object-tools a,
+a.button,
+.button {
+    border-radius: 5px;
+    border-color: #9e1b32;
+    background: #9e1b32;
+    color: #ffffff;
+    font-size: 12px;
+}
+
+#content .object-tools a,
+#content .object-tools a:link,
+#content .object-tools a:visited,
+#content #changelist .actions button,
+#content .submit-row input,
+#content input.default,
+#content button.default {
+    border-color: #9e1b32;
+    background: #9e1b32;
+    color: #ffffff;
+}
+
+input[type="submit"]:hover,
+input[type="button"]:hover,
+button:hover,
+.submit-row input:hover,
+.object-tools a:hover,
+a.button:hover,
+.button:hover,
+#content .object-tools a:hover,
+#content #changelist .actions button:hover,
+#content .submit-row input:hover {
+    border-color: #7d1427;
+    background: #7d1427;
+    color: #ffffff;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="url"],
+select,
+textarea {
+    border-color: #e4e4e7;
+    border-radius: 5px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+    border-color: #9e1b32;
+    outline-color: #9e1b32;
+}
+
+================================================================================
+File name:     site.css
+Relative path: static\css\site.css
+Type:          .css
+Size:          18785 bytes
+Last modified: 2026-12-16 20:46:17
+================================================================================
+:root {
+    color-scheme: light;
+    --primary: #9e1b32;
+    --primary-hover: #7d1427;
+    --primary-deep: #5e0e1d;
+    --primary-soft: #fdf2f4;
+    --primary-border: #e8c5cc;
+    --bg: #f7f7f9;
+    --surface: #ffffff;
+    --surface-muted: #fafafa;
+    --text: #18181b;
+    --text-secondary: #3f3f46;
+    --muted: #71717a;
+    --border: #e4e4e7;
+    --danger: #b91c1c;
+    --danger-soft: #fef2f2;
+    --success: #15803d;
+    --success-soft: #f0fdf4;
+    --warning: #b45309;
+    --warning-soft: #fffbeb;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    animation: none !important;
+    transition: none !important;
+}
+
+body {
+    min-height: 100vh;
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 13.5px;
+    line-height: 1.48;
+}
+
+a {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+a:hover {
+    color: var(--primary-hover);
+    text-decoration: underline;
+}
+
+/* Top Bar */
+.rm-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    height: 48px;
+    padding: 0 20px;
+    border-top: 3px solid var(--primary);
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+}
+
+.rm-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--text);
+    text-decoration: none !important;
+    flex-shrink: 0;
+}
+
+.rm-brand-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    background: var(--primary);
+    color: #ffffff;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+}
+
+.rm-brand-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.rm-brand-text strong {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.rm-brand-text span {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.rm-quick-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    max-width: 380px;
+}
+
+.rm-quick-search input {
+    height: 30px;
+    min-height: 30px;
+    margin: 0;
+    padding: 4px 10px;
+    font-size: 12.5px;
+    background: var(--surface-muted);
+}
+
+.rm-quick-search button {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+}
+
+.rm-topbar-user {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.rm-user-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.rm-user-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--primary);
+}
+
+/* App Shell */
+.rm-shell {
+    display: grid;
+    grid-template-columns: 215px minmax(0, 1fr);
+    min-height: calc(100vh - 48px);
+    max-width: 1360px;
+    margin: 0 auto;
+}
+
+.rm-sidebar {
+    position: sticky;
+    top: 48px;
+    align-self: start;
+    height: calc(100vh - 48px);
+    padding: 14px 12px;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+}
+
+.rm-nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.rm-nav-label {
+    padding: 0 8px 5px;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+}
+
+.rm-nav-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 9px;
+    border-left: 2px solid transparent;
+    border-radius: 5px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none !important;
+}
+
+.rm-nav-link:hover {
+    background: var(--surface-muted);
+    color: var(--primary);
+}
+
+.rm-nav-link.is-active {
+    border-left-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
+}
+
+.rm-sidebar-note {
+    margin-top: auto;
+    padding: 10px;
+    border: 1px solid var(--primary-border);
+    border-radius: 6px;
+    background: var(--primary-soft);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+}
+
+.rm-sidebar-note strong {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--primary);
+    font-size: 12px;
+}
+
+.rm-workspace {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+main {
+    flex: 1;
+    padding: 18px 24px 28px;
+}
+
+footer {
+    padding: 12px 24px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+/* Messages */
+.messages {
+    margin: 0 0 14px;
+    padding: 0;
+    list-style: none;
+}
+
+.message {
+    margin-bottom: 6px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--primary);
+    border-radius: 5px;
+    background: var(--surface);
+    font-size: 13px;
+}
+
+.message-error {
+    border-left-color: var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.message-success {
+    border-left-color: var(--success);
+    background: var(--success-soft);
+    color: var(--success);
+}
+
+.message-warning {
+    border-left-color: var(--warning);
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+
+/* Typography & Headers */
+h1, h2, h3 {
+    margin-top: 0;
+    color: var(--text);
+    line-height: 1.3;
+}
+
+h1 {
+    margin-bottom: 4px;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 21px;
+    font-weight: 700;
+}
+
+h2 {
+    margin-bottom: 8px;
+    font-size: 15.5px;
+    font-weight: 700;
+}
+
+h3 {
+    margin-bottom: 6px;
+    font-size: 13.5px;
+    font-weight: 700;
+}
+
+.page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+}
+
+.page-subtitle {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.rm-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* Controls & Buttons */
+label {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+input,
+select,
+textarea {
+    width: 100%;
+    min-height: 33px;
+    margin-top: 2px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    outline: none;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(158, 27, 50, 0.12);
+}
+
+textarea {
+    min-height: 105px;
+    resize: vertical;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+    width: auto;
+    min-height: 0;
+    accent-color: var(--primary);
+}
+
+button,
+.button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 33px;
+    padding: 6px 13px;
+    border: 1px solid var(--primary);
+    border-radius: 5px;
+    background: var(--primary);
+    color: #ffffff;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: center;
+    text-decoration: none !important;
+    cursor: pointer;
+}
+
+button:hover,
+.button:hover {
+    border-color: var(--primary-hover);
+    background: var(--primary-hover);
+    color: #ffffff;
+}
+
+.button-secondary {
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--text-secondary);
+}
+
+.button-secondary:hover {
+    border-color: var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary);
+}
+
+.button-small {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+.button-danger {
+    border-color: var(--danger);
+    background: var(--danger);
+    color: #ffffff;
+}
+
+.button-danger:hover {
+    border-color: #991b1b;
+    background: #991b1b;
+}
+
+/* Badges & Pills */
+.status {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border: 1px solid var(--primary-border);
+    border-radius: 4px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.status-neutral {
+    border-color: var(--border);
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+}
+
+.status-success {
+    border-color: #bbf7d0;
+    background: var(--success-soft);
+    color: var(--success);
+}
+
+.rm-tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+}
+
+.meta,
+.muted {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+/* Panels & Cards */
+.panel,
+.card {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.panel {
+    margin-bottom: 14px;
+    padding: 15px 16px;
+}
+
+.card {
+    padding: 13px 15px;
+}
+
+/* Category Pills Bar */
+.rm-cat-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+}
+
+.rm-cat-pill {
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none !important;
+}
+
+.rm-cat-pill:hover {
+    border-color: var(--primary-border);
+    color: var(--primary);
+}
+
+.rm-cat-pill.is-active {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: #ffffff;
+}
+
+/* Catalog Split Layout */
+.rm-catalog-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 250px;
+    gap: 16px;
+    align-items: start;
+}
+
+.rm-article-feed {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.rm-article-row {
+    padding: 13px 15px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--primary);
+    border-radius: 6px;
+    background: var(--surface);
+}
+
+.rm-article-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.rm-article-row h2 {
+    margin: 0 0 6px;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 16px;
+}
+
+.rm-article-row h2 a {
+    color: var(--text);
+    text-decoration: none;
+}
+
+.rm-article-row h2 a:hover {
+    color: var(--primary);
+}
+
+.rm-article-excerpt {
+    margin: 0 0 8px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.rm-article-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+}
+
+.rm-filter-panel {
+    position: sticky;
+    top: 64px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+}
+
+.rm-filter-panel .rm-field {
+    margin-bottom: 10px;
+}
+
+.rm-filter-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 12px;
+}
+
+.rm-filter-actions button {
+    flex: 1;
+}
+
+/* Detail & Review Split Layouts */
+.rm-breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.rm-detail-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 285px;
+    gap: 16px;
+    align-items: start;
+}
+
+.rm-inspector {
+    position: sticky;
+    top: 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.rm-kv-list {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+}
+
+.rm-kv-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+}
+
+.rm-kv-item:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+
+.rm-kv-item span {
+    color: var(--muted);
+}
+
+.rm-pdf-frame {
+    width: 100%;
+    height: 460px;
+    margin-top: 10px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+}
+
+/* Editor Dashboard */
+.rm-kpi-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.rm-kpi-card {
+    padding: 11px 14px;
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--primary);
+    border-radius: 6px;
+    background: var(--surface);
+}
+
+.rm-kpi-card span {
+    display: block;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.rm-kpi-card strong {
+    font-size: 19px;
+    color: var(--text);
+}
+
+.rm-editor-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 12px;
+}
+
+.rm-editor-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+}
+
+.rm-editor-forms {
+    display: grid;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+}
+
+.rm-inline-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    align-items: end;
+}
+
+.rm-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+}
+
+.rm-preset-btn {
+    min-height: 22px;
+    padding: 2px 7px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.rm-preset-btn:hover {
+    border-color: var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary);
+}
+
+/* Forms & Auth */
+.rm-form-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 250px;
+    gap: 16px;
+    align-items: start;
+}
+
+.form-panel {
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+}
+
+.form-panel p {
+    margin: 0 0 11px;
+}
+
+.form-panel ul.errorlist {
+    margin: 0 0 8px;
+    padding-left: 16px;
+    color: var(--danger);
+    font-size: 12px;
+}
+
+.auth-split {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    max-width: 680px;
+    margin: 18px auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface);
+}
+
+.auth-aside {
+    padding: 20px 18px;
+    background: var(--primary);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.auth-aside h2 {
+    color: #ffffff;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 18px;
+}
+
+.auth-aside p,
+.auth-aside li {
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 12px;
+}
+
+.auth-aside ul {
+    margin: 10px 0 0;
+    padding-left: 16px;
+}
+
+.auth-panel {
+    padding: 20px 22px;
+}
+
+.auth-panel p {
+    margin: 0 0 11px;
+}
+
+/* Tables & Grids */
+.article-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+    gap: 12px;
+}
+
+.rm-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+}
+
+th,
+td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    font-size: 13px;
+}
+
+th {
+    background: var(--surface-muted);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+
+tr:last-child td {
+    border-bottom: 0;
+}
+
+tr:hover td {
+    background: var(--primary-soft);
+}
+
+/* Profile */
+.rm-profile-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.rm-avatar {
+    display: inline-grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 6px;
+    background: var(--primary);
+    color: #ffffff;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 18px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.rm-role-links {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.rm-role-links .button,
+.rm-role-links .button-secondary {
+    justify-content: flex-start;
+}
+
+/* Responsive */
+@media (max-width: 960px) {
+    .rm-shell {
+        grid-template-columns: 1fr;
+    }
+
+    .rm-sidebar {
+        position: static;
+        height: auto;
+        flex-direction: row;
+        flex-wrap: wrap;
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+        padding: 10px 16px;
+    }
+
+    .rm-nav-group {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+    }
+
+    .rm-nav-label,
+    .rm-sidebar-note {
+        display: none;
+    }
+
+    .rm-nav-link {
+        border-left: 0;
+        border-bottom: 2px solid transparent;
+    }
+
+    .rm-nav-link.is-active {
+        border-bottom-color: var(--primary);
+    }
+
+    .rm-catalog-layout,
+    .rm-detail-layout,
+    .rm-form-split,
+    .rm-profile-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .rm-filter-panel,
+    .rm-inspector {
+        position: static;
+    }
+}
+
+@media (max-width: 640px) {
+    .rm-topbar {
+        height: auto;
+        padding: 8px 14px;
+        flex-wrap: wrap;
+    }
+
+    .rm-quick-search {
+        order: 3;
+        max-width: 100%;
+        width: 100%;
+    }
+
+    .rm-brand-text span {
+        display: none;
+    }
+
+    main {
+        padding: 14px;
+    }
+
+    .rm-kpi-row,
+    .rm-editor-grid,
+    .auth-split {
+        grid-template-columns: 1fr;
+    }
+
+    .auth-aside {
+        display: none;
+    }
+}
+
+================================================================================
+File name:     base.html
+Relative path: templates\base.html
+Type:          .html
+Size:          6069 bytes
+Last modified: 2026-12-16 20:47:47
+================================================================================
+<!doctype html>
+<html lang="ru">
+<head>
+    {% load static %}
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}RureMedia — Научные публикации{% endblock %} | RureMedia</title>
+    <link rel="stylesheet" href="{% static 'css/site.css' %}">
+</head>
+<body>
+    <header class="rm-topbar">
+        <a class="rm-brand" href="{% url 'articles:list' %}">
+            <span class="rm-brand-mark" aria-hidden="true">RM</span>
+            <span class="rm-brand-text">
+                <strong>RureMedia</strong>
+                <span>Научный портал</span>
+            </span>
+        </a>
+
+        <form class="rm-quick-search" method="get" action="{% url 'articles:list' %}" role="search">
+            <input type="search" name="q" value="{{ request.GET.q|default:'' }}" placeholder="Поиск по статьям и аннотациям..." aria-label="Поиск">
+            <button type="submit">Найти</button>
+        </form>
+
+        <div class="rm-topbar-user">
+            {% if user.is_authenticated %}
+                <span class="rm-user-chip">
+                    <span class="rm-user-dot" aria-hidden="true"></span>
+                    {{ user.username }} · {{ user.profile.get_role_display }}
+                </span>
+                <form method="post" action="{% url 'users:logout' %}" style="margin:0">
+                    {% csrf_token %}
+                    <button class="button-secondary button-small" type="submit">Выйти</button>
+                </form>
+            {% else %}
+                <a class="button-secondary button-small" href="{% url 'users:login' %}">Войти</a>
+                <a class="button button-small" href="{% url 'users:register' %}">Регистрация</a>
+            {% endif %}
+        </div>
+    </header>
+
+    <div class="rm-shell">
+        <aside class="rm-sidebar" aria-label="Навигация по разделам">
+            <nav class="rm-nav-group">
+                <span class="rm-nav-label">Публикации</span>
+                <a class="rm-nav-link {% if request.resolver_match.url_name == 'list' %}is-active{% endif %}" href="{% url 'articles:list' %}">
+                    Каталог статей
+                </a>
+                {% if user.is_authenticated %}
+                    <a class="rm-nav-link {% if request.resolver_match.url_name == 'mine' %}is-active{% endif %}" href="{% url 'articles:mine' %}">
+                        Мои статьи
+                    </a>
+                    {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+                        <a class="rm-nav-link {% if request.resolver_match.url_name == 'create' %}is-active{% endif %}" href="{% url 'articles:create' %}">
+                            + Подать статью
+                        </a>
+                    {% endif %}
+                {% endif %}
+            </nav>
+
+            {% if user.is_authenticated %}
+                {% if user.is_superuser or user.profile.role == 'reviewer' or user.profile.role == 'editor' %}
+                    <nav class="rm-nav-group">
+                        <span class="rm-nav-label">Рабочая зона</span>
+                        {% if user.is_superuser or user.profile.role == 'reviewer' %}
+                            <a class="rm-nav-link {% if request.resolver_match.url_name == 'assigned' %}is-active{% endif %}" href="{% url 'reviews:assigned' %}">
+                                Назначенные рецензии
+                            </a>
+                        {% endif %}
+                        {% if user.is_superuser or user.profile.role == 'editor' %}
+                            <a class="rm-nav-link {% if request.resolver_match.url_name == 'editor_dashboard' %}is-active{% endif %}" href="{% url 'articles:editor_dashboard' %}">
+                                Панель редактора
+                            </a>
+                            <a class="rm-nav-link" href="/admin/articles/article/">
+                                Редакторская база
+                            </a>
+                        {% endif %}
+                    </nav>
+                {% endif %}
+
+                <nav class="rm-nav-group">
+                    <span class="rm-nav-label">Аккаунт</span>
+                    <a class="rm-nav-link {% if request.resolver_match.url_name == 'profile' %}is-active{% endif %}" href="{% url 'users:profile' %}">
+                        Профиль
+                    </a>
+                    <a class="rm-nav-link {% if request.resolver_match.url_name == 'edit_profile' %}is-active{% endif %}" href="{% url 'users:edit_profile' %}">
+                        Настройки профиля
+                    </a>
+                </nav>
+            {% endif %}
+
+            <div class="rm-sidebar-note">
+                <strong>RureMedia Editorial</strong>
+                Открытый архив рецензируемых исследований и научных материалов.
+            </div>
+        </aside>
+
+        <div class="rm-workspace">
+            <main>
+                {% if messages %}
+                    <ul class="messages" aria-live="polite">
+                        {% for message in messages %}
+                            <li class="message message-{{ message.tags }}">{{ message }}</li>
+                        {% endfor %}
+                    </ul>
+                {% endif %}
+
+                {% block content %}{% endblock %}
+            </main>
+
+            <footer>
+                <span>RureMedia · Система научных публикаций и рецензирования</span>
+                <span>Белая редакционная тема</span>
+            </footer>
+        </div>
+    </div>
+</body>
+</html>
+
+================================================================================
+File name:     base_site.html
+Relative path: templates\admin\base_site.html
+Type:          .html
+Size:          856 bytes
+Last modified: 2026-12-16 20:48:02
+================================================================================
+{% extends "admin/base.html" %}
+{% load static %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:"RureMedia" }}{% endblock %}
+
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/admin-navigation.css' %}">
+{% endblock %}
+
+{% block branding %}
+    <h1 id="site-name">
+        <a href="{% url 'admin:index' %}">RureMedia · Администрирование</a>
+    </h1>
+{% endblock %}
+
+{% block nav-global %}
+    <nav class="admin-shortcuts" aria-label="Навигация по проекту">
+        <a href="/">← На сайт RureMedia</a>
+        <a href="{% url 'articles:editor_dashboard' %}">Панель редактора</a>
+        <a href="{% url 'admin:index' %}">Главная админки</a>
+    </nav>
+{% endblock %}
+
+================================================================================
+File name:     index.html
+Relative path: templates\admin\index.html
+Type:          .html
+Size:          4874 bytes
+Last modified: 2026-12-16 20:48:00
+================================================================================
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/admin-dashboard.css' %}">
+{% endblock %}
+
+{% block coltype %}colM{% endblock %}
+{% block bodyclass %}dashboard{% endblock %}
+{% block content_title %}{% endblock %}
+{% block nav-breadcrumbs %}{% endblock %}
+{% block nav-sidebar %}{% endblock %}
+{% block sidebar %}{% endblock %}
+
+{% block content %}
+<div id="content-main" class="sc-admin-dashboard">
+    <section class="sc-admin-welcome">
+        <p class="sc-admin-eyebrow">RUREMEDIA · АДМИНИСТРАТИВНЫЙ ЦЕНТР</p>
+        <h1>Управление платформой</h1>
+        <p>Реестр научных статей, рецензий, категорий и прав доступа пользователей.</p>
+        <nav class="sc-admin-quicklinks" aria-label="Быстрые действия">
+            <a class="sc-admin-primary" href="{% url 'articles:editor_dashboard' %}">Панель редактора</a>
+            <a href="{% url 'articles:list' %}">Каталог сайта</a>
+            <a href="{% url 'admin:articles_article_add' %}">+ Добавить статью</a>
+        </nav>
+    </section>
+
+    {% if app_list %}
+        <div class="sc-admin-app-grid">
+            {% for app in app_list %}
+                <section class="sc-admin-app-card">
+                    <header>
+                        <span class="sc-admin-app-icon" aria-hidden="true">
+                            {% if app.app_label == 'articles' %}A
+                            {% elif app.app_label == 'reviews' %}R
+                            {% else %}U{% endif %}
+                        </span>
+                        <div>
+                            <h2>{{ app.name }}</h2>
+                            {% if app.app_label == 'articles' %}
+                                <p>Публикации, рубрики и ключевые слова</p>
+                            {% elif app.app_label == 'reviews' %}
+                                <p>Рецензии и назначения экспертов</p>
+                            {% else %}
+                                <p>Учётные записи и роли</p>
+                            {% endif %}
+                        </div>
+                    </header>
+                    <div class="sc-admin-model-list">
+                        {% for model in app.models %}
+                            <article class="sc-admin-model">
+                                <div>
+                                    {% if model.admin_url %}
+                                        <a class="sc-admin-model-name" href="{{ model.admin_url }}">{{ model.name }}</a>
+                                    {% else %}
+                                        <span class="sc-admin-model-name">{{ model.name }}</span>
+                                    {% endif %}
+                                    <p>
+                                        {% if model.perms.add and model.perms.change %}
+                                            Добавление, просмотр и редактирование записей
+                                        {% elif model.perms.add %}
+                                            Добавление записей
+                                        {% elif model.perms.change %}
+                                            Просмотр и редактирование записей
+                                        {% else %}
+                                            Только просмотр записей
+                                        {% endif %}
+                                    </p>
+                                </div>
+                                <div class="sc-admin-model-actions">
+                                    {% if model.admin_url %}
+                                        <a href="{{ model.admin_url }}">Открыть</a>
+                                    {% endif %}
+                                    {% if model.add_url %}
+                                        <a href="{{ model.add_url }}">Добавить</a>
+                                    {% endif %}
+                                </div>
+                            </article>
+                        {% endfor %}
+                    </div>
+                </section>
+            {% endfor %}
+        </div>
+    {% else %}
+        <section class="sc-admin-empty">
+            <h2>Нет доступных разделов</h2>
+            <p>Для вашей учётной записи пока не настроены права доступа.</p>
+        </section>
+    {% endif %}
+</div>
+{% endblock %}
+
+================================================================================
+File name:     detail.html
+Relative path: templates\articles\detail.html
+Type:          .html
+Size:          7344 bytes
+Last modified: 2026-12-16 20:48:16
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}{{ article.title }}{% endblock %}
+
+{% block content %}
+<nav class="rm-breadcrumb" aria-label="Путь к статье">
+    <a href="{% url 'articles:list' %}">Каталог</a>
+    <span>/</span>
+    <span>{{ article.category.name }}</span>
+    <span>/</span>
+    <span>Статья #{{ article.pk }}</span>
+</nav>
+
+<div class="rm-detail-layout">
+    <div>
+        <article class="panel">
+            <div class="rm-article-row-head" style="margin-bottom:10px">
+                <span class="rm-tag">{{ article.category.name }}</span>
+                <span class="status">{{ article.get_status_display }}</span>
+            </div>
+            <h1 style="margin-bottom:14px">{{ article.title }}</h1>
+
+            <h2>Аннотация</h2>
+            <p style="margin-bottom:14px; color:var(--text-secondary)">{{ article.abstract|linebreaksbr }}</p>
+
+            {% if article.keywords.all %}
+                <div style="padding-top:10px; border-top:1px solid var(--border)">
+                    <span class="meta" style="display:block; margin-bottom:6px">Ключевые слова:</span>
+                    <div style="display:flex; flex-wrap:wrap; gap:5px">
+                        {% for keyword in article.keywords.all %}
+                            <span class="rm-tag">#{{ keyword.name }}</span>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+        </article>
+
+        {% if article.pdf_file %}
+            <section class="panel">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
+                    <div>
+                        <h3 style="margin:0">Полный текст (PDF)</h3>
+                        <span class="meta">Файл рукописи доступен для скачивания и просмотра</span>
+                    </div>
+                    <div class="rm-header-actions">
+                        <button type="button" class="button-secondary button-small"
+                                onclick="var f=document.getElementById('rm-pdf-preview'); f.style.display = f.style.display === 'none' ? 'block' : 'none';">
+                            Предпросмотр PDF
+                        </button>
+                        <a class="button button-small" href="{{ article.pdf_file.url }}">Скачать PDF</a>
+                    </div>
+                </div>
+                <iframe id="rm-pdf-preview" class="rm-pdf-frame" src="{{ article.pdf_file.url }}" style="display:none" title="PDF предпросмотр"></iframe>
+            </section>
+        {% endif %}
+    </div>
+
+    <aside class="rm-inspector">
+        <div class="panel" style="margin:0">
+            <h3>Паспорт публикации</h3>
+            <div class="rm-kv-list">
+                <div class="rm-kv-item">
+                    <span>Номер</span>
+                    <strong>#{{ article.pk }}</strong>
+                </div>
+                <div class="rm-kv-item">
+                    <span>Статус</span>
+                    <strong>{{ article.get_status_display }}</strong>
+                </div>
+                <div class="rm-kv-item">
+                    <span>Рубрика</span>
+                    <strong>{{ article.category.name }}</strong>
+                </div>
+                <div class="rm-kv-item">
+                    <span>PDF-версия</span>
+                    <strong>{% if article.pdf_file %}Прикреплена{% else %}Нет{% endif %}</strong>
+                </div>
+            </div>
+        </div>
+
+        {% if user.is_authenticated %}
+            {% if user.is_superuser or user.profile.role == 'editor' %}
+                <div class="panel" style="margin:0">
+                    <h3>Решение редактора</h3>
+                    <form method="post" action="{% url 'articles:decision' article.pk %}">
+                        {% csrf_token %}
+                        <div style="margin-bottom:8px">
+                            <label for="status">Новый статус</label>
+                            <select id="status" name="status">
+                                <option value="revision_required">Требуется доработка</option>
+                                <option value="rejected">Отклонена</option>
+                                <option value="accepted">Принята</option>
+                                <option value="published">Опубликована</option>
+                            </select>
+                        </div>
+                        <div style="margin-bottom:10px">
+                            <label for="comment">Комментарий</label>
+                            <input id="comment" type="text" name="comment" placeholder="Резолюция редакции">
+                        </div>
+                        <button type="submit" style="width:100%">Изменить статус</button>
+                    </form>
+
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--border)">
+                        <a class="button-secondary button-small" href="{% url 'articles:edit' article.pk %}">Изменить</a>
+                        <form method="post" action="{% url 'articles:delete' article.pk %}" style="margin:0">
+                            {% csrf_token %}
+                            <button class="button-danger button-small" type="submit" style="width:100%" onclick="return confirm('Удалить статью?')">Удалить</button>
+                        </form>
+                    </div>
+                </div>
+            {% endif %}
+
+            {% if article.status == 'draft' %}
+                {% if user.profile.role == 'author' %}
+                    <div class="panel" style="margin:0">
+                        <h3>Управление черновиком</h3>
+                        <div style="display:flex; flex-direction:column; gap:7px">
+                            <form method="post" action="{% url 'articles:submit' article.pk %}" style="margin:0">
+                                {% csrf_token %}
+                                <button type="submit" style="width:100%">Отправить на рассмотрение</button>
+                            </form>
+                            <a class="button-secondary button-small" href="{% url 'articles:edit' article.pk %}">Редактировать черновик</a>
+                            <form method="post" action="{% url 'articles:delete' article.pk %}" style="margin:0">
+                                {% csrf_token %}
+                                <button class="button-danger button-small" type="submit" style="width:100%" onclick="return confirm('Удалить черновик?')">Удалить черновик</button>
+                            </form>
+                        </div>
+                    </div>
+                {% endif %}
+            {% endif %}
+        {% endif %}
+    </aside>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     editor_dashboard.html
+Relative path: templates\articles\editor_dashboard.html
+Type:          .html
+Size:          6200 bytes
+Last modified: 2026-12-16 20:48:22
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Панель редактора{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Панель редактора</h1>
+        <p class="page-subtitle">Управление потоком рукописей, назначением рецензентов и публикацией</p>
+    </div>
+</div>
+
+<div class="rm-kpi-row">
+    <div class="rm-kpi-card">
+        <span>Статей в текущей выборке</span>
+        <strong>{{ articles|length }}</strong>
+    </div>
+    <div class="rm-kpi-card">
+        <span>Доступно рецензентов</span>
+        <strong>{{ reviewers|length }}</strong>
+    </div>
+    <div class="rm-kpi-card">
+        <span>Фильтр очереди</span>
+        <strong>{% if status_filter %}{{ status_filter }}{% else %}Все статусы{% endif %}</strong>
+    </div>
+</div>
+
+<nav class="rm-cat-bar" aria-label="Фильтр по статусам">
+    <a class="rm-cat-pill {% if not status_filter %}is-active{% endif %}" href="{% url 'articles:editor_dashboard' %}">
+        Все статусы
+    </a>
+    {% for value, label in statuses %}
+        <a class="rm-cat-pill {% if status_filter == value %}is-active{% endif %}" href="?status={{ value }}">
+            {{ label }}
+        </a>
+    {% endfor %}
+</nav>
+
+<form class="panel" method="get" style="display:flex; gap:10px; align-items:end; flex-wrap:wrap">
+    <div style="min-width:220px; flex:1">
+        <label for="status">Статус статьи</label>
+        <select id="status" name="status">
+            <option value="">Все статусы</option>
+            {% for value, label in statuses %}
+                <option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>
+                    {{ label }}
+                </option>
+            {% endfor %}
+        </select>
+    </div>
+    <button type="submit">Показать</button>
+</form>
+
+<div class="rm-editor-grid">
+    {% for article in articles %}
+        <article class="rm-editor-card">
+            <div>
+                <div class="rm-article-row-head">
+                    <span class="rm-tag">{{ article.category.name }}</span>
+                    <span class="status">{{ article.get_status_display }}</span>
+                </div>
+                <h2 style="margin:6px 0"><a href="{% url 'articles:detail' article.pk %}">{{ article.title }}</a></h2>
+                <div style="display:flex; gap:8px; flex-wrap:wrap">
+                    <span class="rm-tag">Назначено рецензентов: <strong>{{ article.review_assignments.count }}</strong></span>
+                    <span class="rm-tag">Получено рецензий: <strong>{{ article.reviews.count }}</strong></span>
+                </div>
+            </div>
+
+            <div class="rm-editor-forms">
+                {% if article.status == 'submitted' or article.status == 'assigned' or article.status == 'under_review' %}
+                    <form method="post" action="{% url 'articles:assign_reviewer' article.pk %}">
+                        {% csrf_token %}
+                        <label for="reviewer-{{ article.pk }}">Назначить рецензента</label>
+                        <div class="rm-inline-row">
+                            <select id="reviewer-{{ article.pk }}" name="reviewer" required>
+                                <option value="">Выберите рецензента</option>
+                                {% for reviewer in reviewers %}
+                                    <option value="{{ reviewer.pk }}">{{ reviewer.username }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="button-secondary">Назначить</button>
+                        </div>
+                    </form>
+                {% endif %}
+
+                <form method="post" action="{% url 'articles:decision' article.pk %}">
+                    {% csrf_token %}
+                    <label for="status-{{ article.pk }}">Решение редактора</label>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px">
+                        <select id="status-{{ article.pk }}" name="status">
+                            <option value="revision_required">Требуется доработка</option>
+                            <option value="rejected">Отклонена</option>
+                            <option value="accepted">Принята</option>
+                            <option value="published">Опубликована</option>
+                        </select>
+                        <input id="comment-{{ article.pk }}" type="text" name="comment" placeholder="Комментарий">
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap">
+                        <div class="rm-presets">
+                            <button type="button" class="rm-preset-btn"
+                                    onclick="document.getElementById('comment-{{ article.pk }}').value='Одобрено редакцией к публикации';">
+                                + Одобрено
+                            </button>
+                            <button type="button" class="rm-preset-btn"
+                                    onclick="document.getElementById('comment-{{ article.pk }}').value='Требуется доработка по замечаниям';">
+                                + На правку
+                            </button>
+                        </div>
+                        <button type="submit">Сохранить</button>
+                    </div>
+                </form>
+            </div>
+        </article>
+    {% empty %}
+        <div class="panel"><p style="margin:0">Статей с выбранным статусом нет.</p></div>
+    {% endfor %}
+</div>
+{% endblock %}
+
+================================================================================
+File name:     form.html
+Relative path: templates\articles\form.html
+Type:          .html
+Size:          3012 bytes
+Last modified: 2026-12-16 21:01:53
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}{% if is_edit %}Редактирование статьи{% else %}Новая статья{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>{% if is_edit %}Редактирование статьи{% else %}Новая научная статья{% endif %}</h1>
+        <p class="page-subtitle">Заполните метаданные публикации и прикрепите файл рукописи</p>
+    </div>
+    <a class="button-secondary button-small" href="{% url 'articles:mine' %}">← Мои статьи</a>
+</div>
+
+<div class="rm-form-split">
+    <div class="form-panel">
+        <form method="post" enctype="multipart/form-data">
+            {% csrf_token %}
+            {{ form.as_p }}
+
+            {% if available_keywords %}
+                <div style="margin: 8px 0 12px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-muted);">
+                    <span class="meta" style="display:block; margin-bottom:6px">Популярные теги (нажмите, чтобы добавить):</span>
+                    <div style="display:flex; flex-wrap:wrap; gap:5px">
+                        {% for kw in available_keywords %}
+                            <button type="button" class="rm-preset-btn"
+                                    onclick="(function(tag){var inp=document.getElementById('id_keywords');if(!inp)return;var parts=inp.value.split(',').map(function(s){return s.trim();}).filter(Boolean);if(!parts.some(function(p){return p.toLowerCase()===tag.toLowerCase();})){parts.push(tag);inp.value=parts.join(', ');}})('{{ kw.name|escapejs }}')">
+                                + {{ kw.name }}
+                            </button>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+
+            <div style="display:flex; gap:8px; margin-top:14px">
+                <button type="submit">Сохранить</button>
+                <a class="button-secondary" href="{% url 'articles:mine' %}">Отмена</a>
+            </div>
+        </form>
+    </div>
+
+    <aside class="panel" style="margin:0">
+        <h3>Требования RureMedia</h3>
+        <ul style="margin:0; padding-left:16px; color:var(--text-secondary); font-size:12px; display:grid; gap:6px">
+            <li>Указывайте точное академическое название без сокращений.</li>
+            <li>Аннотация должна отражать цель, методы и основные выводы работы.</li>
+            <li>Выберите профильную рубрику и укажите свои ключевые слова через запятую.</li>
+            <li>Рекомендуемый формат полного текста — PDF.</li>
+        </ul>
+    </aside>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     list.html
+Relative path: templates\articles\list.html
+Type:          .html
+Size:          10790 bytes
+Last modified: 2026-12-16 21:40:41
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Каталог научных публикаций{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Научные публикации</h1>
+        <p class="page-subtitle">Найдено публикаций в каталоге: <span id="rm-articles-count">{{ articles|length }}</span></p>
+    </div>
+    <div class="rm-header-actions">
+        {% if user.is_authenticated %}
+            {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+                <a class="button" href="{% url 'articles:create' %}">+ Подать статью</a>
+            {% endif %}
+        {% endif %}
+    </div>
+</div>
+
+<nav id="rm-cat-bar" class="rm-cat-bar" aria-label="Быстрый фильтр по рубрикам" data-active-category="{{ category }}">
+    <a class="rm-cat-pill {% if not category %}is-active{% endif %}"
+       data-category=""
+       href="{% url 'articles:list' %}{% if query %}?q={{ query|urlencode }}{% endif %}">
+        Все рубрики
+    </a>
+    {% for item in categories %}
+        <a class="rm-cat-pill {% if category == item.pk|stringformat:'s' %}is-active{% endif %}"
+           data-category="{{ item.pk }}"
+           href="?category={{ item.pk }}{% if query %}&q={{ query|urlencode }}{% endif %}">
+            {{ item.name }}
+        </a>
+    {% endfor %}
+</nav>
+
+<div class="rm-catalog-layout">
+    <div id="rm-article-feed" class="rm-article-feed">
+        {% for article in articles %}
+            <article class="rm-article-row">
+                <div class="rm-article-row-head">
+                    <span class="rm-tag">{{ article.category.name }}</span>
+                    <span class="status">Опубликовано</span>
+                </div>
+                <h2><a href="{% url 'articles:detail' article.pk %}">{{ article.title }}</a></h2>
+                <p class="rm-article-excerpt">{{ article.abstract|truncatewords:30 }}</p>
+
+                {% if article.keywords.all %}
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px">
+                        {% for kw in article.keywords.all %}
+                            <a class="rm-tag" href="?q={{ kw.name|urlencode }}" style="text-decoration:none">#{{ kw.name }}</a>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+
+                <div class="rm-article-foot">
+                    <span class="muted">ID #{{ article.pk }}</span>
+                    <a href="{% url 'articles:detail' article.pk %}">Читать статью →</a>
+                </div>
+            </article>
+        {% empty %}
+            <div class="panel">
+                <p style="margin:0">Опубликованных статей по заданным критериям не найдено.</p>
+            </div>
+        {% endfor %}
+    </div>
+
+    <aside class="rm-filter-panel">
+        <h3>Поиск и фильтрация</h3>
+        <form id="rm-filter-form" method="get">
+            <div class="rm-field">
+                <label for="q">Ключевые слова</label>
+                <input id="q" type="search" name="q" value="{{ query }}" placeholder="Название, аннотация или тег">
+            </div>
+            <div class="rm-field">
+                <label for="category">Рубрика</label>
+                <select id="category" name="category">
+                    <option value="">Все категории</option>
+                    {% for item in categories %}
+                        <option value="{{ item.pk }}" {% if category == item.pk|stringformat:"s" %}selected{% endif %}>
+                            {{ item.name }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="rm-filter-actions">
+                <button type="submit">Применить</button>
+                <a id="rm-reset-btn" class="button-secondary" href="{% url 'articles:list' %}" {% if not query and not category %}style="display:none"{% endif %}>Сбросить</a>
+            </div>
+        </form>
+    </aside>
+</div>
+
+<script>
+(function () {
+    const catBar = document.getElementById('rm-cat-bar');
+    const catSelect = document.getElementById('category');
+    const searchInput = document.getElementById('q');
+    const filterForm = document.getElementById('rm-filter-form');
+    const resetBtn = document.getElementById('rm-reset-btn');
+    const feed = document.getElementById('rm-article-feed');
+    const countEl = document.getElementById('rm-articles-count');
+
+    if (!catBar || !catSelect || !feed) return;
+
+    let activeCategory = catBar.dataset.activeCategory || '';
+
+    function escapeHtml(str) {
+        const div = document.createElement('div');
+        div.textContent = str ?? '';
+        return div.innerHTML;
+    }
+
+    function truncateWords(text, limit) {
+        const words = (text || '').trim().split(/\s+/);
+        return words.length > limit ? words.slice(0, limit).join(' ') + '…' : (text || '');
+    }
+
+    function buildQueryString(catId, q) {
+        const params = new URLSearchParams();
+        if (catId) params.set('category', catId);
+        if (q) params.set('q', q);
+        const qs = params.toString();
+        return qs ? `?${qs}` : '';
+    }
+
+    function renderCategories(categories) {
+        const q = searchInput ? searchInput.value.trim() : '';
+
+        catBar.innerHTML = '';
+        const allLink = document.createElement('a');
+        allLink.className = 'rm-cat-pill' + (!activeCategory ? ' is-active' : '');
+        allLink.dataset.category = '';
+        allLink.href = '/' + buildQueryString('', q);
+        allLink.textContent = 'Все рубрики';
+        catBar.appendChild(allLink);
+
+        catSelect.innerHTML = '<option value="">Все категории</option>';
+
+        categories.forEach((cat) => {
+            const idStr = String(cat.id);
+            const pill = document.createElement('a');
+            pill.className = 'rm-cat-pill' + (activeCategory === idStr ? ' is-active' : '');
+            pill.dataset.category = idStr;
+            pill.href = buildQueryString(idStr, q) || '?category=' + encodeURIComponent(idStr);
+            pill.textContent = cat.name;
+            catBar.appendChild(pill);
+
+            const option = document.createElement('option');
+            option.value = idStr;
+            option.textContent = cat.name;
+            if (activeCategory === idStr) option.selected = true;
+            catSelect.appendChild(option);
+        });
+    }
+
+    function renderArticles(articles) {
+        if (countEl) countEl.textContent = String(articles.length);
+
+        if (!articles.length) {
+            feed.innerHTML = '<div class="panel"><p style="margin:0">Опубликованных статей по заданным критериям не найдено.</p></div>';
+            return;
+        }
+
+        feed.innerHTML = articles.map((article) => {
+            const keywordsHtml = Array.isArray(article.keywords) && article.keywords.length
+                ? `<div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px">` +
+                  article.keywords.map((kw) =>
+                      `<a class="rm-tag" href="?q=${encodeURIComponent(kw)}" style="text-decoration:none">#${escapeHtml(kw)}</a>`
+                  ).join('') +
+                  `</div>`
+                : '';
+
+            return `
+                <article class="rm-article-row">
+                    <div class="rm-article-row-head">
+                        <span class="rm-tag">${escapeHtml(article.category_name || '')}</span>
+                        <span class="status">Опубликовано</span>
+                    </div>
+                    <h2><a href="/articles/${article.id}/">${escapeHtml(article.title)}</a></h2>
+                    <p class="rm-article-excerpt">${escapeHtml(truncateWords(article.abstract, 30))}</p>
+                    ${keywordsHtml}
+                    <div class="rm-article-foot">
+                        <span class="muted">ID #${article.id}</span>
+                        <a href="/articles/${article.id}/">Читать статью →</a>
+                    </div>
+                </article>
+            `;
+        }).join('');
+    }
+
+    async function loadCategoriesFromBackend() {
+        try {
+            const res = await fetch('/api/categories/', { headers: { Accept: 'application/json' } });
+            if (!res.ok) return;
+            const data = await res.json();
+            const list = Array.isArray(data) ? data : (data.results || []);
+            renderCategories(list);
+        } catch (_) {
+            // При ошибке сети остаётся серверный рендер категорий
+        }
+    }
+
+    async function applyFilters(catId, q, fallbackUrl) {
+        try {
+            const qs = buildQueryString(catId, q);
+            const res = await fetch('/api/articles/' + qs, { headers: { Accept: 'application/json' } });
+            if (!res.ok) throw new Error('API error');
+            const data = await res.json();
+            const articles = Array.isArray(data) ? data : (data.results || []);
+
+            activeCategory = catId;
+            catSelect.value = catId;
+            catBar.querySelectorAll('.rm-cat-pill').forEach((el) => {
+                el.classList.toggle('is-active', (el.dataset.category || '') === catId);
+            });
+            if (resetBtn) {
+                resetBtn.style.display = (catId || q) ? '' : 'none';
+            }
+            window.history.replaceState({}, '', '/' + qs);
+            renderArticles(articles);
+        } catch (_) {
+            if (fallbackUrl) window.location.href = fallbackUrl;
+        }
+    }
+
+    catBar.addEventListener('click', (e) => {
+        const pill = e.target.closest('.rm-cat-pill');
+        if (!pill) return;
+        e.preventDefault();
+        const catId = pill.dataset.category || '';
+        const q = searchInput ? searchInput.value.trim() : '';
+        applyFilters(catId, q, pill.href);
+    });
+
+    if (filterForm) {
+        filterForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const catId = catSelect.value || '';
+            const q = searchInput ? searchInput.value.trim() : '';
+            applyFilters(catId, q, '/' + buildQueryString(catId, q));
+        });
+    }
+
+    loadCategoriesFromBackend();
+})();
+</script>
+{% endblock %}
+
+================================================================================
+File name:     my_articles.html
+Relative path: templates\articles\my_articles.html
+Type:          .html
+Size:          2551 bytes
+Last modified: 2026-12-16 20:48:33
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Мои статьи{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Мои статьи</h1>
+        <p class="page-subtitle">Всего рукописей в вашем портфеле: {{ articles|length }}</p>
+    </div>
+    {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+        <a class="button" href="{% url 'articles:create' %}">+ Новая статья</a>
+    {% endif %}
+</div>
+
+{% if articles %}
+    <div class="rm-table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th style="width:65px">ID</th>
+                    <th>Название публикации</th>
+                    <th style="width:190px">Статус</th>
+                    <th style="width:170px">Действия</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for article in articles %}
+                    <tr>
+                        <td class="muted">#{{ article.pk }}</td>
+                        <td>
+                            <a href="{% url 'articles:detail' article.pk %}" style="font-weight:600; color:var(--text)">
+                                {{ article.title }}
+                            </a>
+                        </td>
+                        <td><span class="status">{{ article.get_status_display }}</span></td>
+                        <td>
+                            <div style="display:flex; gap:6px">
+                                <a class="button-secondary button-small" href="{% url 'articles:detail' article.pk %}">Открыть</a>
+                                {% if article.status == 'draft' %}
+                                    <a class="button-secondary button-small" href="{% url 'articles:edit' article.pk %}">Правка</a>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="panel">
+        <p style="margin:0 0 10px">У вас пока нет загруженных статей.</p>
+        {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+            <a class="button button-small" href="{% url 'articles:create' %}">Создать первую статью</a>
+        {% endif %}
+    </div>
+{% endif %}
+{% endblock %}
+
+================================================================================
+File name:     assigned.html
+Relative path: templates\reviews\assigned.html
+Type:          .html
+Size:          2491 bytes
+Last modified: 2026-12-16 20:49:10
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Назначенные статьи{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Назначенные статьи</h1>
+    <p class="page-subtitle">Рукописи, переданные вам на экспертную оценку ({{ assignments|length }})</p>
+  </div>
+</div>
+
+<div class="article-grid">
+  {% for assignment in assignments %}
+    {% with is_completed=assignment.article_id|yesno:"1,0" %}
+      {% if assignment.article_id in completed_ids %}
+        <article class="card" style="border-left: 3px solid #15803d;">
+          <div class="rm-article-row-head">
+            <span class="rm-tag">{{ assignment.article.category.name|default:"Без категории" }}</span>
+            <span class="status status-success">Рецензия готова</span>
+          </div>
+          <h2 style="margin:6px 0">
+            <a href="{% url 'reviews:submit' assignment.article.pk %}" style="color:var(--text)">
+              {{ assignment.article.title }}
+            </a>
+          </h2>
+          <p class="meta" style="margin:0 0 12px">Статус статьи: {{ assignment.article.get_status_display }}</p>
+          <a class="button-secondary button-small" href="{% url 'reviews:submit' assignment.article.pk %}">Изменить рецензию</a>
+        </article>
+      {% else %}
+        <article class="card" style="border-left: 3px solid #9e1b32;">
+          <div class="rm-article-row-head">
+            <span class="rm-tag">{{ assignment.article.category.name|default:"Без категории" }}</span>
+            <span class="status">Ожидает оценки</span>
+          </div>
+          <h2 style="margin:6px 0">
+            <a href="{% url 'reviews:submit' assignment.article.pk %}" style="color:var(--text)">
+              {{ assignment.article.title }}
+            </a>
+          </h2>
+          <p class="meta" style="margin:0 0 12px">Статус статьи: {{ assignment.article.get_status_display }}</p>
+          <a class="button button-small" href="{% url 'reviews:submit' assignment.article.pk %}">Написать рецензию</a>
+        </article>
+      {% endif %}
+    {% endwith %}
+  {% empty %}
+    <div class="panel">
+      <p style="margin:0">Вам пока не назначены статьи для рецензирования.</p>
+    </div>
+  {% endfor %}
+</div>
+{% endblock %}
+
+
+================================================================================
+File name:     submit.html
+Relative path: templates\reviews\submit.html
+Type:          .html
+Size:          2303 bytes
+Last modified: 2026-12-16 20:49:15
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Рецензия: {{ article.title }}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Экспертное рецензирование</h1>
+        <p class="page-subtitle">{{ article.category.name }} · {{ article.get_status_display }}</p>
+    </div>
+    <a class="button-secondary button-small" href="{% url 'reviews:assigned' %}">← К назначенным статьям</a>
+</div>
+
+<div class="rm-detail-layout">
+    <section class="panel" style="margin:0">
+        <div class="rm-article-row-head">
+            <span class="rm-tag">{{ article.category.name }}</span>
+            <span class="status">{{ article.get_status_display }}</span>
+        </div>
+        <h2 style="font-family:Georgia, 'Times New Roman', serif; font-size:18px; margin:6px 0 10px">{{ article.title }}</h2>
+        <h3>Аннотация рукописи</h3>
+        <p style="color:var(--text-secondary)">{{ article.abstract|linebreaksbr }}</p>
+
+        {% if article.pdf_file %}
+            <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; gap:8px; flex-wrap:wrap">
+                <a class="button-secondary button-small" href="{{ article.pdf_file.url }}">Скачать PDF рукописи</a>
+                <button type="button" class="button-secondary button-small"
+                        onclick="var f=document.getElementById('rm-review-pdf'); f.style.display = f.style.display === 'none' ? 'block' : 'none';">
+                    Открыть PDF здесь
+                </button>
+            </div>
+            <iframe id="rm-review-pdf" class="rm-pdf-frame" src="{{ article.pdf_file.url }}" style="display:none" title="PDF рукописи"></iframe>
+        {% endif %}
+    </section>
+
+    <aside class="form-panel" style="position:sticky; top:64px">
+        <h2>{% if existing_review %}Изменение рецензии{% else %}Новая рецензия{% endif %}</h2>
+        <form method="post">
+            {% csrf_token %}
+            {{ form.as_p }}
+            <button type="submit" style="width:100%; margin-top:6px">Сохранить рецензию</button>
+        </form>
+    </aside>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     edit_profile.html
+Relative path: templates\users\edit_profile.html
+Type:          .html
+Size:          888 bytes
+Last modified: 2026-12-16 20:49:28
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Редактирование профиля{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Редактирование профиля</h1>
+        <p class="page-subtitle">Обновление контактных и личных данных</p>
+    </div>
+    <a class="button-secondary button-small" href="{% url 'users:profile' %}">← Назад в профиль</a>
+</div>
+
+<div class="form-panel" style="max-width:560px">
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <div style="display:flex; gap:8px; margin-top:12px">
+            <button type="submit">Сохранить изменения</button>
+            <a class="button-secondary" href="{% url 'users:profile' %}">Отмена</a>
+        </div>
+    </form>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     login.html
+Relative path: templates\users\login.html
+Type:          .html
+Size:          1423 bytes
+Last modified: 2026-12-16 20:49:32
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Вход{% endblock %}
+
+{% block content %}
+<div class="auth-split">
+    <aside class="auth-aside">
+        <div>
+            <h2>RureMedia</h2>
+            <p>Академическая платформа для публикации исследований и независимого рецензирования.</p>
+            <ul>
+                <li>Подача и отслеживание статуса рукописей</li>
+                <li>Кабинет рецензента и редакции</li>
+                <li>Открытый каталог публикаций</li>
+            </ul>
+        </div>
+        <p style="margin:0; font-size:11px">RureMedia Editorial System</p>
+    </aside>
+
+    <div class="auth-panel">
+        <h1 style="margin-bottom:4px">Вход в систему</h1>
+        <p class="muted" style="margin-bottom:14px">Введите учётные данные для доступа к кабинету</p>
+        <form method="post">
+            {% csrf_token %}
+            {{ form.as_p }}
+            <button type="submit" style="width:100%; margin-top:4px">Войти</button>
+        </form>
+        <p class="muted" style="margin:12px 0 0">Нет учётной записи? <a href="{% url 'users:register' %}">Зарегистрироваться</a></p>
+    </div>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     profile.html
+Relative path: templates\users\profile.html
+Type:          .html
+Size:          2988 bytes
+Last modified: 2026-12-16 20:49:23
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Профиль{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Профиль пользователя</h1>
+        <p class="page-subtitle">Учётная запись и права доступа в RureMedia</p>
+    </div>
+    <a class="button button-small" href="{% url 'users:edit_profile' %}">Редактировать профиль</a>
+</div>
+
+<div class="rm-profile-grid">
+    <section class="panel" style="margin:0">
+        <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--border)">
+            <div class="rm-avatar" aria-hidden="true">{{ user.username|slice:":1"|upper }}</div>
+            <div>
+                <h2 style="margin:0 0 3px">{{ user.get_full_name|default:user.username }}</h2>
+                <span class="status">{{ user.profile.get_role_display }}</span>
+            </div>
+        </div>
+
+        <div class="rm-kv-list">
+            <div class="rm-kv-item">
+                <span>Имя пользователя</span>
+                <strong>{{ user.username }}</strong>
+            </div>
+            <div class="rm-kv-item">
+                <span>Электронная почта</span>
+                <strong>{{ user.email|default:"Не указана" }}</strong>
+            </div>
+            <div class="rm-kv-item">
+                <span>Роль в системе</span>
+                <strong>{{ user.profile.get_role_display }}</strong>
+            </div>
+        </div>
+    </section>
+
+    <section class="panel" style="margin:0">
+        <h3>Рабочие инструменты</h3>
+        <p class="meta" style="margin-bottom:10px">Доступные разделы в соответствии с вашей ролью:</p>
+        <div class="rm-role-links">
+            <a class="button-secondary" href="{% url 'articles:mine' %}">Мои статьи</a>
+            {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+                <a class="button-secondary" href="{% url 'articles:create' %}">Подать новую статью</a>
+            {% endif %}
+            {% if user.profile.role == 'editor' or user.is_superuser %}
+                <a class="button" href="{% url 'articles:editor_dashboard' %}">Панель редактора</a>
+                <a class="button-secondary" href="/admin/articles/article/">Управление статьями (Admin)</a>
+                <a class="button-secondary" href="/admin/reviews/reviewassignment/">Назначения рецензентов (Admin)</a>
+            {% elif user.profile.role == 'reviewer' %}
+                <a class="button" href="{% url 'reviews:assigned' %}">Назначенные статьи на рецензию</a>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     register.html
+Relative path: templates\users\register.html
+Type:          .html
+Size:          1397 bytes
+Last modified: 2026-12-16 20:49:38
+================================================================================
+{% extends "base.html" %}
+
+{% block title %}Регистрация{% endblock %}
+
+{% block content %}
+<div class="auth-split">
+    <aside class="auth-aside">
+        <div>
+            <h2>Присоединиться к RureMedia</h2>
+            <p>Создайте учётную запись автора, рецензента или читателя научных публикаций.</p>
+            <ul>
+                <li>Управление собственными публикациями</li>
+                <li>Загрузка PDF-материалов</li>
+                <li>Участие в научной экспертизе</li>
+            </ul>
+        </div>
+        <p style="margin:0; font-size:11px">RureMedia Editorial System</p>
+    </aside>
+
+    <div class="auth-panel">
+        <h1 style="margin-bottom:4px">Регистрация</h1>
+        <p class="muted" style="margin-bottom:14px">Заполните форму создания аккаунта</p>
+        <form method="post">
+            {% csrf_token %}
+            {{ form.as_p }}
+            <button type="submit" style="width:100%; margin-top:4px">Создать аккаунт</button>
+        </form>
+        <p class="muted" style="margin:12px 0 0">Уже есть аккаунт? <a href="{% url 'users:login' %}">Войти</a></p>
+    </div>
+</div>
+{% endblock %}
+
+================================================================================
+File name:     admin.py
+Relative path: users\admin.py
+Type:          .py
+Size:          291 bytes
+Last modified: 2026-12-08 12:00:54
+================================================================================
+from django.contrib import admin
+
+from .models import UserProfile
+
+
+@admin.register(UserProfile)
+class UserProfileAdmin(admin.ModelAdmin):
+    list_display = ('user', 'role')
+    list_filter = ('role',)
+    search_fields = ('user__username', 'user__first_name', 'user__last_name')
+
+
+================================================================================
+File name:     apps.py
+Relative path: users\apps.py
+Type:          .py
+Size:          137 bytes
+Last modified: 2026-12-08 11:50:35
+================================================================================
+from django.apps import AppConfig
+
+
+class UsersConfig(AppConfig):
+    name = 'users'
+    verbose_name = 'Пользователи'
+
+
+================================================================================
+File name:     forms.py
+Relative path: users\forms.py
+Type:          .py
+Size:          1561 bytes
+Last modified: 2026-12-08 12:00:54
+================================================================================
+from django import forms
+from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.models import User
+
+class ProfileForm(forms.ModelForm):
+    class Meta:
+        model = User
+        fields = ('first_name', 'last_name', 'email')
+        labels = {
+            'first_name': 'Имя',
+            'last_name': 'Фамилия',
+            'email': 'Электронная почта',
+        }
+        widgets = {
+            'first_name': forms.TextInput(attrs={'autocomplete': 'given-name'}),
+            'last_name': forms.TextInput(attrs={'autocomplete': 'family-name'}),
+            'email': forms.EmailInput(attrs={'autocomplete': 'email'}),
+        }
+
+
+class RegistrationForm(UserCreationForm):
+    email = forms.EmailField(required=True, label='Электронная почта')
+    first_name = forms.CharField(max_length=150, required=True, label='Имя')
+    last_name = forms.CharField(max_length=150, required=True, label='Фамилия')
+
+    class Meta(UserCreationForm.Meta):
+        model = User
+        fields = (
+            'username',
+            'last_name',
+            'first_name',
+            'email',
+            'password1',
+            'password2',
+        )
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        user.email = self.cleaned_data['email']
+        user.first_name = self.cleaned_data['first_name']
+        user.last_name = self.cleaned_data['last_name']
+        if commit:
+            user.save()
+        return user
+
+
+================================================================================
+File name:     models.py
+Relative path: users\models.py
+Type:          .py
+Size:          1193 bytes
+Last modified: 2026-12-08 10:10:50
+================================================================================
+from django.db import models
+from django.contrib.auth.models import User
+from django.db.models.signals import post_save
+from django.dispatch import receiver
+
+
+class UserProfile(models.Model):
+    class Role(models.TextChoices):
+        AUTHOR = 'author', 'Автор'
+        REVIEWER = 'reviewer', 'Рецензент'
+        EDITOR = 'editor', 'Редактор'
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name='profile',
+    )
+    role = models.CharField(
+        max_length=20,
+        choices=Role.choices,
+        default=Role.AUTHOR,
+        verbose_name='Роль',
+    )
+
+    class Meta:
+        verbose_name = 'Профиль пользователя'
+        verbose_name_plural = 'Профили пользователей'
+
+    def __str__(self):
+        return f'{self.user.get_full_name() or self.user.username} — {self.get_role_display()}'
+
+
+@receiver(post_save, sender=User)
+def create_or_update_user_profile(sender, instance, created, **kwargs):
+    if created:
+        UserProfile.objects.create(user=instance)
+    else:
+        UserProfile.objects.get_or_create(user=instance)
+
+
+================================================================================
+File name:     tests.py
+Relative path: users\tests.py
+Type:          .py
+Size:          3444 bytes
+Last modified: 2026-12-08 11:28:23
+================================================================================
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+
+
+class UserAuthenticationTests(TestCase):
+    def test_profile_is_created_automatically_for_new_user(self):
+        user = User.objects.create_user(
+            username='admin4',
+            password='StrongPass123!',
+            email='admin4@example.com',
+        )
+
+        self.assertTrue(hasattr(user, 'profile'))
+        self.assertEqual(user.profile.role, 'author')
+
+    def test_registration_creates_authenticated_user(self):
+        response = self.client.post(
+            reverse('users:register'),
+            {
+                'username': 'author2',
+                'last_name': 'Иванов',
+                'first_name': 'Иван',
+                'email': 'author2@example.com',
+                'password1': 'StrongPass123!',
+                'password2': 'StrongPass123!',
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(User.objects.filter(username='author2').exists())
+        self.assertIn('_auth_user_id', self.client.session)
+
+    def test_profile_requires_authentication(self):
+        response = self.client.get(reverse('users:profile'))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse('users:login'), response.url)
+
+    def test_user_can_edit_profile_details_without_changing_role(self):
+        user = User.objects.create_user(
+            username='profile_editor',
+            password='StrongPass123!',
+            first_name='Старое',
+            last_name='Имя',
+            email='old@example.com',
+        )
+        self.client.force_login(user)
+
+        response = self.client.post(
+            reverse('users:edit_profile'),
+            {
+                'first_name': 'Новое',
+                'last_name': 'Фамилия',
+                'email': 'new@example.com',
+            },
+        )
+
+        user.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(user.first_name, 'Новое')
+        self.assertEqual(user.last_name, 'Фамилия')
+        self.assertEqual(user.email, 'new@example.com')
+        self.assertEqual(user.profile.role, 'author')
+
+    def test_profile_edit_rejects_invalid_email(self):
+        user = User.objects.create_user(
+            username='invalid_email_profile',
+            password='StrongPass123!',
+            email='old@example.com',
+        )
+        self.client.force_login(user)
+
+        response = self.client.post(
+            reverse('users:edit_profile'),
+            {
+                'first_name': 'Имя',
+                'last_name': 'Фамилия',
+                'email': 'not-an-email',
+            },
+        )
+
+        user.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(user.email, 'old@example.com')
+
+    def test_logout_requires_post(self):
+        User.objects.create_user(username='author3', password='StrongPass123!')
+        self.client.login(username='author3', password='StrongPass123!')
+
+        get_response = self.client.get(reverse('users:logout'))
+        post_response = self.client.post(reverse('users:logout'))
+
+        self.assertEqual(get_response.status_code, 405)
+        self.assertEqual(post_response.status_code, 302)
+
+
+================================================================================
+File name:     urls.py
+Relative path: users\urls.py
+Type:          .py
+Size:          399 bytes
+Last modified: 2026-12-08 11:28:23
+================================================================================
+from django.urls import path
+
+from . import views
+
+app_name = 'users'
+
+urlpatterns = [
+    path('register/', views.register, name='register'),
+    path('login/', views.UserLoginView.as_view(), name='login'),
+    path('logout/', views.user_logout, name='logout'),
+    path('profile/', views.profile, name='profile'),
+    path('profile/edit/', views.edit_profile, name='edit_profile'),
+]
+
+
+================================================================================
+File name:     views.py
+Relative path: users\views.py
+Type:          .py
+Size:          1836 bytes
+Last modified: 2026-12-08 11:28:23
+================================================================================
+from django.contrib import messages
+from django.contrib.auth import login, logout
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import LoginView
+from django.db import transaction
+from django.shortcuts import redirect, render
+from django.views.decorators.http import require_POST
+
+from .forms import ProfileForm, RegistrationForm
+
+
+class UserLoginView(LoginView):
+    template_name = 'users/login.html'
+    redirect_authenticated_user = True
+
+
+def register(request):
+    if request.user.is_authenticated:
+        return redirect('users:profile')
+
+    if request.method == 'POST':
+        form = RegistrationForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            login(request, user)
+            messages.success(request, 'Аккаунт успешно создан.')
+            return redirect('users:profile')
+    else:
+        form = RegistrationForm()
+
+    return render(request, 'users/register.html', {'form': form})
+
+
+@login_required
+def profile(request):
+    return render(request, 'users/profile.html')
+
+
+@login_required
+def edit_profile(request):
+    if request.method == 'POST':
+        form = ProfileForm(request.POST, instance=request.user)
+        if form.is_valid():
+            with transaction.atomic():
+                form.save()
+            messages.success(request, 'Данные профиля обновлены.')
+            return redirect('users:profile')
+    else:
+        form = ProfileForm(instance=request.user)
+
+    return render(request, 'users/edit_profile.html', {'form': form})
+
+
+@login_required
+@require_POST
+def user_logout(request):
+    logout(request)
+    messages.success(request, 'Вы вышли из аккаунта.')
+    return redirect('users:login')
+
+
+================================================================================
+File name:     __init__.py
+Relative path: users\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:19
+================================================================================
+
+
+================================================================================
+File name:     0001_initial.py
+Relative path: users\migrations\0001_initial.py
+Type:          .py
+Size:          1144 bytes
+Last modified: 2026-12-08 10:09:02
+================================================================================
+# Generated by Django 6.1.4 on 2026-12-08 04:09
+
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    initial = True
+
+    dependencies = [
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='UserProfile',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('role', models.CharField(choices=[('author', 'Автор'), ('reviewer', 'Рецензент'), ('editor', 'Редактор')], default='author', max_length=20, verbose_name='Роль')),
+                ('user', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='profile', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'verbose_name': 'Профиль пользователя',
+                'verbose_name_plural': 'Профили пользователей',
+            },
+        ),
+    ]
+
+
+================================================================================
+File name:     __init__.py
+Relative path: users\migrations\__init__.py
+Type:          .py
+Size:          0 bytes
+Last modified: 2026-12-08 10:03:19
+================================================================================
+
+

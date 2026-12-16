@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}Вход{% endblock %}
+
+{% block content %}
+<div class="auth-split">
+    <aside class="auth-aside">
+        <div>
+            <h2>RureMedia</h2>
+            <p>Академическая платформа для публикации исследований и независимого рецензирования.</p>
+            <ul>
+                <li>Подача и отслеживание статуса рукописей</li>
+                <li>Кабинет рецензента и редакции</li>
+                <li>Открытый каталог публикаций</li>
+            </ul>
+        </div>
+        <p style="margin:0; font-size:11px">RureMedia Editorial System</p>
+    </aside>
+
+    <div class="auth-panel">
+        <h1 style="margin-bottom:4px">Вход в систему</h1>
+        <p class="muted" style="margin-bottom:14px">Введите учётные данные для доступа к кабинету</p>
+        <form method="post">
+            {% csrf_token %}
+            {{ form.as_p }}
+            <button type="submit" style="width:100%; margin-top:4px">Войти</button>
+        </form>
+        <p class="muted" style="margin:12px 0 0">Нет учётной записи? <a href="{% url 'users:register' %}">Зарегистрироваться</a></p>
+    </div>
+</div>
+{% endblock %}

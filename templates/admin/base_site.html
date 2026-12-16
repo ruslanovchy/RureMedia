@@ -1,0 +1,23 @@
+{% extends "admin/base.html" %}
+{% load static %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:"RureMedia" }}{% endblock %}
+
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/admin-navigation.css' %}">
+{% endblock %}
+
+{% block branding %}
+    <h1 id="site-name">
+        <a href="{% url 'admin:index' %}">RureMedia · Администрирование</a>
+    </h1>
+{% endblock %}
+
+{% block nav-global %}
+    <nav class="admin-shortcuts" aria-label="Навигация по проекту">
+        <a href="/">← На сайт RureMedia</a>
+        <a href="{% url 'articles:editor_dashboard' %}">Панель редактора</a>
+        <a href="{% url 'admin:index' %}">Главная админки</a>
+    </nav>
+{% endblock %}

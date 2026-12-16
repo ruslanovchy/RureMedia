@@ -1,0 +1,92 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'css/admin-dashboard.css' %}">
+{% endblock %}
+
+{% block coltype %}colM{% endblock %}
+{% block bodyclass %}dashboard{% endblock %}
+{% block content_title %}{% endblock %}
+{% block nav-breadcrumbs %}{% endblock %}
+{% block nav-sidebar %}{% endblock %}
+{% block sidebar %}{% endblock %}
+
+{% block content %}
+<div id="content-main" class="sc-admin-dashboard">
+    <section class="sc-admin-welcome">
+        <p class="sc-admin-eyebrow">RUREMEDIA · АДМИНИСТРАТИВНЫЙ ЦЕНТР</p>
+        <h1>Управление платформой</h1>
+        <p>Реестр научных статей, рецензий, категорий и прав доступа пользователей.</p>
+        <nav class="sc-admin-quicklinks" aria-label="Быстрые действия">
+            <a class="sc-admin-primary" href="{% url 'articles:editor_dashboard' %}">Панель редактора</a>
+            <a href="{% url 'articles:list' %}">Каталог сайта</a>
+            <a href="{% url 'admin:articles_article_add' %}">+ Добавить статью</a>
+        </nav>
+    </section>
+
+    {% if app_list %}
+        <div class="sc-admin-app-grid">
+            {% for app in app_list %}
+                <section class="sc-admin-app-card">
+                    <header>
+                        <span class="sc-admin-app-icon" aria-hidden="true">
+                            {% if app.app_label == 'articles' %}A
+                            {% elif app.app_label == 'reviews' %}R
+                            {% else %}U{% endif %}
+                        </span>
+                        <div>
+                            <h2>{{ app.name }}</h2>
+                            {% if app.app_label == 'articles' %}
+                                <p>Публикации, рубрики и ключевые слова</p>
+                            {% elif app.app_label == 'reviews' %}
+                                <p>Рецензии и назначения экспертов</p>
+                            {% else %}
+                                <p>Учётные записи и роли</p>
+                            {% endif %}
+                        </div>
+                    </header>
+                    <div class="sc-admin-model-list">
+                        {% for model in app.models %}
+                            <article class="sc-admin-model">
+                                <div>
+                                    {% if model.admin_url %}
+                                        <a class="sc-admin-model-name" href="{{ model.admin_url }}">{{ model.name }}</a>
+                                    {% else %}
+                                        <span class="sc-admin-model-name">{{ model.name }}</span>
+                                    {% endif %}
+                                    <p>
+                                        {% if model.perms.add and model.perms.change %}
+                                            Добавление, просмотр и редактирование записей
+                                        {% elif model.perms.add %}
+                                            Добавление записей
+                                        {% elif model.perms.change %}
+                                            Просмотр и редактирование записей
+                                        {% else %}
+                                            Только просмотр записей
+                                        {% endif %}
+                                    </p>
+                                </div>
+                                <div class="sc-admin-model-actions">
+                                    {% if model.admin_url %}
+                                        <a href="{{ model.admin_url }}">Открыть</a>
+                                    {% endif %}
+                                    {% if model.add_url %}
+                                        <a href="{{ model.add_url }}">Добавить</a>
+                                    {% endif %}
+                                </div>
+                            </article>
+                        {% endfor %}
+                    </div>
+                </section>
+            {% endfor %}
+        </div>
+    {% else %}
+        <section class="sc-admin-empty">
+            <h2>Нет доступных разделов</h2>
+            <p>Для вашей учётной записи пока не настроены права доступа.</p>
+        </section>
+    {% endif %}
+</div>
+{% endblock %}

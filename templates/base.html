@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    {% load static %}
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}RureMedia — Научные публикации{% endblock %} | RureMedia</title>
+    <link rel="stylesheet" href="{% static 'css/site.css' %}">
+</head>
+<body>
+    <header class="rm-topbar">
+        <a class="rm-brand" href="{% url 'articles:list' %}">
+            <span class="rm-brand-mark" aria-hidden="true">RM</span>
+            <span class="rm-brand-text">
+                <strong>RureMedia</strong>
+                <span>Научный портал</span>
+            </span>
+        </a>
+
+        <form class="rm-quick-search" method="get" action="{% url 'articles:list' %}" role="search">
+            <input type="search" name="q" value="{{ request.GET.q|default:'' }}" placeholder="Поиск по статьям и аннотациям..." aria-label="Поиск">
+            <button type="submit">Найти</button>
+        </form>
+
+        <div class="rm-topbar-user">
+            {% if user.is_authenticated %}
+                <span class="rm-user-chip">
+                    <span class="rm-user-dot" aria-hidden="true"></span>
+                    {{ user.username }} · {{ user.profile.get_role_display }}
+                </span>
+                <form method="post" action="{% url 'users:logout' %}" style="margin:0">
+                    {% csrf_token %}
+                    <button class="button-secondary button-small" type="submit">Выйти</button>
+                </form>
+            {% else %}
+                <a class="button-secondary button-small" href="{% url 'users:login' %}">Войти</a>
+                <a class="button button-small" href="{% url 'users:register' %}">Регистрация</a>
+            {% endif %}
+        </div>
+    </header>
+
+    <div class="rm-shell">
+        <aside class="rm-sidebar" aria-label="Навигация по разделам">
+            <nav class="rm-nav-group">
+                <span class="rm-nav-label">Публикации</span>
+                <a class="rm-nav-link {% if request.resolver_match.url_name == 'list' %}is-active{% endif %}" href="{% url 'articles:list' %}">
+                    Каталог статей
+                </a>
+                {% if user.is_authenticated %}
+                    <a class="rm-nav-link {% if request.resolver_match.url_name == 'mine' %}is-active{% endif %}" href="{% url 'articles:mine' %}">
+                        Мои статьи
+                    </a>
+                    {% if user.is_superuser or user.profile.role == 'author' or user.profile.role == 'editor' %}
+                        <a class="rm-nav-link {% if request.resolver_match.url_name == 'create' %}is-active{% endif %}" href="{% url 'articles:create' %}">
+                            + Подать статью
+                        </a>
+                    {% endif %}
+                {% endif %}
+            </nav>
+
+            {% if user.is_authenticated %}
+                {% if user.is_superuser or user.profile.role == 'reviewer' or user.profile.role == 'editor' %}
+                    <nav class="rm-nav-group">
+                        <span class="rm-nav-label">Рабочая зона</span>
+                        {% if user.is_superuser or user.profile.role == 'reviewer' %}
+                            <a class="rm-nav-link {% if request.resolver_match.url_name == 'assigned' %}is-active{% endif %}" href="{% url 'reviews:assigned' %}">
+                                Назначенные рецензии
+                            </a>
+                        {% endif %}
+                        {% if user.is_superuser or user.profile.role == 'editor' %}
+                            <a class="rm-nav-link {% if request.resolver_match.url_name == 'editor_dashboard' %}is-active{% endif %}" href="{% url 'articles:editor_dashboard' %}">
+                                Панель редактора
+                            </a>
+                            <a class="rm-nav-link" href="/admin/articles/article/">
+                                Редакторская база
+                            </a>
+                        {% endif %}
+                    </nav>
+                {% endif %}
+
+                <nav class="rm-nav-group">
+                    <span class="rm-nav-label">Аккаунт</span>
+                    <a class="rm-nav-link {% if request.resolver_match.url_name == 'profile' %}is-active{% endif %}" href="{% url 'users:profile' %}">
+                        Профиль
+                    </a>
+                    <a class="rm-nav-link {% if request.resolver_match.url_name == 'edit_profile' %}is-active{% endif %}" href="{% url 'users:edit_profile' %}">
+                        Настройки профиля
+                    </a>
+                </nav>
+            {% endif %}
+
+            <div class="rm-sidebar-note">
+                <strong>RureMedia Editorial</strong>
+                Открытый архив рецензируемых исследований и научных материалов.
+            </div>
+        </aside>
+
+        <div class="rm-workspace">
+            <main>
+                {% if messages %}
+                    <ul class="messages" aria-live="polite">
+                        {% for message in messages %}
+                            <li class="message message-{{ message.tags }}">{{ message }}</li>
+                        {% endfor %}
+                    </ul>
+                {% endif %}
+
+                {% block content %}{% endblock %}
+            </main>
+
+            <footer>
+                <span>RureMedia · Система научных публикаций и рецензирования</span>
+                <span>Белая редакционная тема</span>
+            </footer>
+        </div>
+    </div>
+</body>
+</html>

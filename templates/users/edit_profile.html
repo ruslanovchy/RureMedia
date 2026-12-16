@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}Редактирование профиля{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Редактирование профиля</h1>
+        <p class="page-subtitle">Обновление контактных и личных данных</p>
+    </div>
+    <a class="button-secondary button-small" href="{% url 'users:profile' %}">← Назад в профиль</a>
+</div>
+
+<div class="form-panel" style="max-width:560px">
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <div style="display:flex; gap:8px; margin-top:12px">
+            <button type="submit">Сохранить изменения</button>
+            <a class="button-secondary" href="{% url 'users:profile' %}">Отмена</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

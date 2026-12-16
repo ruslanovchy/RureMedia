@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+
+{% block title %}{{ article.title }}{% endblock %}
+
+{% block content %}
+<nav class="rm-breadcrumb" aria-label="Путь к статье">
+    <a href="{% url 'articles:list' %}">Каталог</a>
+    <span>/</span>
+    <span>{{ article.category.name }}</span>
+    <span>/</span>
+    <span>Статья #{{ article.pk }}</span>
+</nav>
+
+<div class="rm-detail-layout">
+    <div>
+        <article class="panel">
+            <div class="rm-article-row-head" style="margin-bottom:10px">
+                <span class="rm-tag">{{ article.category.name }}</span>
+                <span class="status">{{ article.get_status_display }}</span>
+            </div>
+            <h1 style="margin-bottom:14px">{{ article.title }}</h1>
+
+            <h2>Аннотация</h2>
+            <p style="margin-bottom:14px; color:var(--text-secondary)">{{ article.abstract|linebreaksbr }}</p>
+
+            {% if article.keywords.all %}
+                <div style="padding-top:10px; border-top:1px solid var(--border)">
+                    <span class="meta" style="display:block; margin-bottom:6px">Ключевые слова:</span>
+                    <div style="display:flex; flex-wrap:wrap; gap:5px">
+                        {% for keyword in article.keywords.all %}
+                            <span class="rm-tag">#{{ keyword.name }}</span>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+        </article>
+
+        {% if article.pdf_file %}
+            <section class="panel">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
+                    <div>
+                        <h3 style="margin:0">Полный текст (PDF)</h3>
+                        <span class="meta">Файл рукописи доступен для скачивания и просмотра</span>
+                    </div>
+                    <div class="rm-header-actions">
+                        <button type="button" class="button-secondary button-small"
+                                onclick="var f=document.getElementById('rm-pdf-preview'); f.style.display = f.style.display === 'none' ? 'block' : 'none';">
+                            Предпросмотр PDF
+                        </button>
+                        <a class="button button-small" href="{{ article.pdf_file.url }}">Скачать PDF</a>
+                    </div>
+                </div>
+                <iframe id="rm-pdf-preview" class="rm-pdf-frame" src="{{ article.pdf_file.url }}" style="display:none" title="PDF предпросмотр"></iframe>
+            </section>
+        {% endif %}
+    </div>
+
+    <aside class="rm-inspector">
+        <div class="panel" style="margin:0">
+            <h3>Паспорт публикации</h3>
+            <div class="rm-kv-list">
+                <div class="rm-kv-item">
+                    <span>Номер</span>
+                    <strong>#{{ article.pk }}</strong>
+                </div>
+                <div class="rm-kv-item">
+                    <span>Статус</span>
+                    <strong>{{ article.get_status_display }}</strong>
+                </div>
+                <div class="rm-kv-item">
+                    <span>Рубрика</span>
+                    <strong>{{ article.category.name }}</strong>
+                </div>
+                <div class="rm-kv-item">
+                    <span>PDF-версия</span>
+                    <strong>{% if article.pdf_file %}Прикреплена{% else %}Нет{% endif %}</strong>
+                </div>
+            </div>
+        </div>
+
+        {% if user.is_authenticated %}
+            {% if user.is_superuser or user.profile.role == 'editor' %}
+                <div class="panel" style="margin:0">
+                    <h3>Решение редактора</h3>
+                    <form method="post" action="{% url 'articles:decision' article.pk %}">
+                        {% csrf_token %}
+                        <div style="margin-bottom:8px">
+                            <label for="status">Новый статус</label>
+                            <select id="status" name="status">
+                                <option value="revision_required" {% if article.status == 'revision_required' %}selected{% endif %}>Требуется доработка</option>
+                                <option value="rejected" {% if article.status == 'rejected' %}selected{% endif %}>Отклонена</option>
+                                <option value="accepted" {% if article.status == 'accepted' %}selected{% endif %}>Принята</option>
+                                <option value="published" {% if article.status == 'published' %}selected{% endif %}>Опубликована</option>
+                            </select>
+                        </div>
+                        <div style="margin-bottom:10px">
+                            <label for="comment">Комментарий</label>
+                            <input id="comment" type="text" name="comment" placeholder="Резолюция редакции">
+                        </div>
+                        <button type="submit" style="width:100%">Изменить статус</button>
+                    </form>
+
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--border)">
+                        <a class="button-secondary button-small" href="{% url 'articles:edit' article.pk %}">Изменить</a>
+                        <form method="post" action="{% url 'articles:delete' article.pk %}" style="margin:0">
+                            {% csrf_token %}
+                            <button class="button-danger button-small" type="submit" style="width:100%" onclick="return confirm('Удалить статью?')">Удалить</button>
+                        </form>
+                    </div>
+                </div>
+            {% endif %}
+
+            {% if article.status == 'draft' %}
+                {% if user.profile.role == 'author' %}
+                    <div class="panel" style="margin:0">
+                        <h3>Управление черновиком</h3>
+                        <div style="display:flex; flex-direction:column; gap:7px">
+                            <form method="post" action="{% url 'articles:submit' article.pk %}" style="margin:0">
+                                {% csrf_token %}
+                                <button type="submit" style="width:100%">Отправить на рассмотрение</button>
+                            </form>
+                            <a class="button-secondary button-small" href="{% url 'articles:edit' article.pk %}">Редактировать черновик</a>
+                            <form method="post" action="{% url 'articles:delete' article.pk %}" style="margin:0">
+                                {% csrf_token %}
+                                <button class="button-danger button-small" type="submit" style="width:100%" onclick="return confirm('Удалить черновик?')">Удалить черновик</button>
+                            </form>
+                        </div>
+                    </div>
+                {% endif %}
+            {% endif %}
+        {% endif %}
+    </aside>
+</div>
+{% endblock %}

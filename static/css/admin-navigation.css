@@ -1,0 +1,188 @@
+*,
+*::before,
+*::after {
+    animation: none !important;
+    transition: none !important;
+}
+
+body {
+    background: #f7f7f9;
+    color: #18181b;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 13px;
+}
+
+#header {
+    padding: 8px 18px;
+    border-top: 3px solid #9e1b32;
+    border-bottom: 1px solid #e4e4e7;
+    background: #ffffff;
+    color: #18181b;
+}
+
+#branding #site-name a {
+    color: #9e1b32 !important;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+#user-tools,
+#header #user-tools a,
+#header #user-tools button {
+    color: #3f3f46;
+    font-size: 12px;
+}
+
+#branding #site-name a:hover,
+#header #user-tools a:hover {
+    color: #7d1427;
+}
+
+.admin-shortcuts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 6px 18px 8px;
+}
+
+.admin-shortcuts a {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px solid #e4e4e7;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #3f3f46;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+#header .admin-shortcuts a {
+    color: #3f3f46 !important;
+}
+
+.admin-shortcuts a:hover,
+.admin-shortcuts a:focus {
+    border-color: #e8c5cc;
+    background: #fdf2f4;
+    color: #9e1b32 !important;
+}
+
+#breadcrumbs,
+.breadcrumbs {
+    padding: 7px 18px;
+    border-bottom: 1px solid #e4e4e7;
+    background: #fafafa;
+    color: #71717a;
+    font-size: 12px;
+}
+
+#breadcrumbs a,
+#breadcrumbs a:link,
+#breadcrumbs a:visited,
+.breadcrumbs a,
+.breadcrumbs a:link,
+.breadcrumbs a:visited {
+    color: #9e1b32;
+}
+
+.module,
+.inline-group,
+#changelist,
+#changelist-filter {
+    overflow: hidden;
+    border: 1px solid #e4e4e7;
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.module caption,
+.module h2,
+.inline-group h2,
+#changelist-filter h2 {
+    padding: 7px 12px;
+    border-bottom: 1px solid #e8c5cc;
+    background: #fdf2f4;
+    color: #9e1b32;
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+#changelist .results thead th {
+    background: #fafafa;
+    color: #3f3f46;
+    font-size: 12px;
+}
+
+#changelist .results tbody tr:nth-child(even),
+.results tbody tr:nth-child(even) {
+    background: #fafafa;
+}
+
+#changelist .results tbody tr:hover td,
+.results tbody tr:hover td {
+    background: #fdf2f4;
+}
+
+input[type="submit"],
+input[type="button"],
+button,
+.submit-row input,
+.object-tools a,
+a.button,
+.button {
+    border-radius: 5px;
+    border-color: #9e1b32;
+    background: #9e1b32;
+    color: #ffffff;
+    font-size: 12px;
+}
+
+#content .object-tools a,
+#content .object-tools a:link,
+#content .object-tools a:visited,
+#content #changelist .actions button,
+#content .submit-row input,
+#content input.default,
+#content button.default {
+    border-color: #9e1b32;
+    background: #9e1b32;
+    color: #ffffff;
+}
+
+input[type="submit"]:hover,
+input[type="button"]:hover,
+button:hover,
+.submit-row input:hover,
+.object-tools a:hover,
+a.button:hover,
+.button:hover,
+#content .object-tools a:hover,
+#content #changelist .actions button:hover,
+#content .submit-row input:hover {
+    border-color: #7d1427;
+    background: #7d1427;
+    color: #ffffff;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="url"],
+select,
+textarea {
+    border-color: #e4e4e7;
+    border-radius: 5px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+    border-color: #9e1b32;
+    outline-color: #9e1b32;
+}

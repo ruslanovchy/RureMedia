@@ -1,0 +1,200 @@
+:root {
+    --rm-admin-ink: #18181b;
+    --rm-admin-muted: #71717a;
+    --rm-admin-border: #e4e4e7;
+    --rm-admin-crimson: #9e1b32;
+    --rm-admin-crimson-dark: #7d1427;
+    --rm-admin-crimson-soft: #fdf2f4;
+    --rm-admin-crimson-border: #e8c5cc;
+    --rm-admin-surface: #ffffff;
+}
+
+.dashboard #content {
+    width: 100%;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 14px 18px;
+}
+
+.dashboard #content-main {
+    float: none;
+    width: 100%;
+}
+
+.sc-admin-dashboard {
+    color: var(--rm-admin-ink);
+}
+
+.sc-admin-welcome {
+    margin: 0 0 14px;
+    padding: 16px 18px;
+    border: 1px solid var(--rm-admin-border);
+    border-left: 3px solid var(--rm-admin-crimson);
+    border-radius: 7px;
+    background: var(--rm-admin-surface);
+}
+
+.sc-admin-eyebrow {
+    margin: 0 0 3px;
+    color: var(--rm-admin-crimson);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.sc-admin-welcome h1 {
+    margin: 0 0 4px;
+    color: var(--rm-admin-ink);
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 20px;
+}
+
+.sc-admin-welcome > p:not(.sc-admin-eyebrow) {
+    margin: 0;
+    color: var(--rm-admin-muted);
+    font-size: 12.5px;
+}
+
+.sc-admin-quicklinks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-top: 12px;
+}
+
+.sc-admin-quicklinks a,
+.sc-admin-model-actions a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 29px;
+    padding: 4px 10px;
+    border: 1px solid var(--rm-admin-border);
+    border-radius: 5px;
+    background: #ffffff;
+    color: #3f3f46 !important;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none !important;
+}
+
+.sc-admin-quicklinks a:hover,
+.sc-admin-model-actions a:hover {
+    border-color: var(--rm-admin-crimson-border);
+    background: var(--rm-admin-crimson-soft);
+    color: var(--rm-admin-crimson) !important;
+}
+
+.sc-admin-quicklinks .sc-admin-primary {
+    border-color: var(--rm-admin-crimson);
+    background: var(--rm-admin-crimson);
+    color: #ffffff !important;
+}
+
+.sc-admin-quicklinks .sc-admin-primary:hover {
+    border-color: var(--rm-admin-crimson-dark);
+    background: var(--rm-admin-crimson-dark);
+    color: #ffffff !important;
+}
+
+.sc-admin-app-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    gap: 12px;
+}
+
+.sc-admin-app-card {
+    overflow: hidden;
+    border: 1px solid var(--rm-admin-border);
+    border-radius: 7px;
+    background: var(--rm-admin-surface);
+}
+
+.sc-admin-app-card > header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--rm-admin-border);
+    background: #fafafa;
+}
+
+.sc-admin-app-icon {
+    display: grid;
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    place-items: center;
+    border: 1px solid var(--rm-admin-crimson-border);
+    border-radius: 5px;
+    background: var(--rm-admin-crimson-soft);
+    color: var(--rm-admin-crimson);
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.sc-admin-app-card h2 {
+    margin: 0;
+    color: var(--rm-admin-ink);
+    font-size: 14.5px;
+}
+
+.sc-admin-app-card header p {
+    margin: 1px 0 0;
+    color: var(--rm-admin-muted);
+    font-size: 11.5px;
+}
+
+.sc-admin-model-list {
+    padding: 2px 14px;
+}
+
+.sc-admin-model {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 0;
+    border-bottom: 1px solid #f4f4f5;
+}
+
+.sc-admin-model:last-child {
+    border-bottom: 0;
+}
+
+.sc-admin-model-name {
+    color: var(--rm-admin-ink) !important;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.sc-admin-model p {
+    margin: 2px 0 0;
+    color: var(--rm-admin-muted);
+    font-size: 11px;
+}
+
+.sc-admin-model-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 5px;
+}
+
+.sc-admin-model-actions a {
+    min-height: 26px;
+    padding: 3px 8px;
+    font-size: 11px;
+}
+
+.sc-admin-empty {
+    padding: 16px;
+    border: 1px solid var(--rm-admin-border);
+    border-radius: 7px;
+    background: var(--rm-admin-surface);
+}
+
+@media (max-width: 760px) {
+    .sc-admin-app-grid {
+        grid-template-columns: 1fr;
+    }
+}

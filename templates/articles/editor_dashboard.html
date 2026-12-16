@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+
+{% block title %}Панель редактора{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Панель редактора</h1>
+        <p class="page-subtitle">Управление потоком рукописей, назначением рецензентов и публикацией</p>
+    </div>
+</div>
+
+<div class="rm-kpi-row">
+    <div class="rm-kpi-card">
+        <span>Статей в текущей выборке</span>
+        <strong>{{ articles|length }}</strong>
+    </div>
+    <div class="rm-kpi-card">
+        <span>Доступно рецензентов</span>
+        <strong>{{ reviewers|length }}</strong>
+    </div>
+    <div class="rm-kpi-card">
+        <span>Фильтр очереди</span>
+        <strong>{% if status_filter %}{{ status_filter }}{% else %}Все статусы{% endif %}</strong>
+    </div>
+</div>
+
+<nav class="rm-cat-bar" aria-label="Фильтр по статусам">
+    <a class="rm-cat-pill {% if not status_filter %}is-active{% endif %}" href="{% url 'articles:editor_dashboard' %}">
+        Все статусы
+    </a>
+    {% for value, label in statuses %}
+        <a class="rm-cat-pill {% if status_filter == value %}is-active{% endif %}" href="?status={{ value }}">
+            {{ label }}
+        </a>
+    {% endfor %}
+</nav>
+
+<form class="panel" method="get" style="display:flex; gap:10px; align-items:end; flex-wrap:wrap">
+    <div style="min-width:220px; flex:1">
+        <label for="status">Статус статьи</label>
+        <select id="status" name="status">
+            <option value="">Все статусы</option>
+            {% for value, label in statuses %}
+                <option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>
+                    {{ label }}
+                </option>
+            {% endfor %}
+        </select>
+    </div>
+    <button type="submit">Показать</button>
+</form>
+
+<div class="rm-editor-grid">
+    {% for article in articles %}
+        <article class="rm-editor-card">
+            <div>
+                <div class="rm-article-row-head">
+                    <span class="rm-tag">{{ article.category.name }}</span>
+                    <span class="status">{{ article.get_status_display }}</span>
+                </div>
+                <h2 style="margin:6px 0"><a href="{% url 'articles:detail' article.pk %}">{{ article.title }}</a></h2>
+                <div style="display:flex; gap:8px; flex-wrap:wrap">
+                    <span class="rm-tag">Назначено рецензентов: <strong>{{ article.review_assignments.count }}</strong></span>
+                    <span class="rm-tag">Получено рецензий: <strong>{{ article.reviews.count }}</strong></span>
+                </div>
+            </div>
+
+            <div class="rm-editor-forms">
+                {% if article.status == 'submitted' or article.status == 'assigned' or article.status == 'under_review' %}
+                    <form method="post" action="{% url 'articles:assign_reviewer' article.pk %}">
+                        {% csrf_token %}
+                        <label for="reviewer-{{ article.pk }}">Назначить рецензента</label>
+                        <div class="rm-inline-row">
+                            <select id="reviewer-{{ article.pk }}" name="reviewer" required>
+                                <option value="">Выберите рецензента</option>
+                                {% for reviewer in reviewers %}
+                                    <option value="{{ reviewer.pk }}">{{ reviewer.username }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="button-secondary">Назначить</button>
+                        </div>
+                    </form>
+                {% endif %}
+
+                <form method="post" action="{% url 'articles:decision' article.pk %}">
+                    {% csrf_token %}
+                    <label for="status-{{ article.pk }}">Решение редактора</label>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px">
+                        <select id="status-{{ article.pk }}" name="status">
+                            <option value="revision_required" {% if article.status == 'revision_required' %}selected{% endif %}>Требуется доработка</option>
+                            <option value="rejected" {% if article.status == 'rejected' %}selected{% endif %}>Отклонена</option>
+                            <option value="accepted" {% if article.status == 'accepted' %}selected{% endif %}>Принята</option>
+                            <option value="published" {% if article.status == 'published' %}selected{% endif %}>Опубликована</option>
+                        </select>
+                        <input id="comment-{{ article.pk }}" type="text" name="comment" placeholder="Комментарий">
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap">
+                        <div class="rm-presets">
+                            <button type="button" class="rm-preset-btn"
+                                    onclick="document.getElementById('comment-{{ article.pk }}').value='Одобрено редакцией к публикации';">
+                                + Одобрено
+                            </button>
+                            <button type="button" class="rm-preset-btn"
+                                    onclick="document.getElementById('comment-{{ article.pk }}').value='Требуется доработка по замечаниям';">
+                                + На правку
+                            </button>
+                        </div>
+                        <button type="submit">Сохранить</button>
+                    </div>
+                </form>
+            </div>
+        </article>
+    {% empty %}
+        <div class="panel"><p style="margin:0">Статей с выбранным статусом нет.</p></div>
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}Назначенные статьи{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Назначенные статьи</h1>
+    <p class="page-subtitle">Рукописи, переданные вам на экспертную оценку ({{ assignments|length }})</p>
+  </div>
+</div>
+
+<div class="article-grid">
+  {% for assignment in assignments %}
+    {% with is_completed=assignment.article_id|yesno:"1,0" %}
+      {% if assignment.article_id in completed_ids %}
+        <article class="card" style="border-left: 3px solid #15803d;">
+          <div class="rm-article-row-head">
+            <span class="rm-tag">{{ assignment.article.category.name|default:"Без категории" }}</span>
+            <span class="status status-success">Рецензия готова</span>
+          </div>
+          <h2 style="margin:6px 0">
+            <a href="{% url 'reviews:submit' assignment.article.pk %}" style="color:var(--text)">
+              {{ assignment.article.title }}
+            </a>
+          </h2>
+          <p class="meta" style="margin:0 0 12px">Статус статьи: {{ assignment.article.get_status_display }}</p>
+          <a class="button-secondary button-small" href="{% url 'reviews:submit' assignment.article.pk %}">Изменить рецензию</a>
+        </article>
+      {% else %}
+        <article class="card" style="border-left: 3px solid #9e1b32;">
+          <div class="rm-article-row-head">
+            <span class="rm-tag">{{ assignment.article.category.name|default:"Без категории" }}</span>
+            <span class="status">Ожидает оценки</span>
+          </div>
+          <h2 style="margin:6px 0">
+            <a href="{% url 'reviews:submit' assignment.article.pk %}" style="color:var(--text)">
+              {{ assignment.article.title }}
+            </a>
+          </h2>
+          <p class="meta" style="margin:0 0 12px">Статус статьи: {{ assignment.article.get_status_display }}</p>
+          <a class="button button-small" href="{% url 'reviews:submit' assignment.article.pk %}">Написать рецензию</a>
+        </article>
+      {% endif %}
+    {% endwith %}
+  {% empty %}
+    <div class="panel">
+      <p style="margin:0">Вам пока не назначены статьи для рецензирования.</p>
+    </div>
+  {% endfor %}
+</div>
+{% endblock %}
